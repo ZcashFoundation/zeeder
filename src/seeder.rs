@@ -1,18 +1,23 @@
 //! Process composition: one zebra-network crawler per configured network, all
 //! served as DNS zones on a single shared listener.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-use color_eyre::eyre::{Context, Result};
+use color_eyre::eyre::{Context, Result, eyre};
 use hickory_server::server::Server;
 use metrics::gauge;
 use tokio::net::{TcpListener, UdpSocket};
-use zebra_chain::chain_tip::ChainTip;
+use zebra_chain::{chain_tip::ChainTip, parameters::Network};
+use zebra_network::Version;
 
 use crate::{
     build_info,
-    config::{SeederConfig, ZcashNetwork, ZoneConfig},
-    crawl::{activation, address_cache, chain_tip},
+    config::{LoadedConfig, ZcashNetwork, ZoneConfig},
+    crawl::{
+        activation::{self, ActivationTarget},
+        address_cache,
+        chain_tip::SeederChainTip,
+    },
     dns::{
         rate_limiter::RateLimiter,
         request_handler::{DnsRequestHandler, SeedZone},
@@ -27,7 +32,11 @@ struct DnsSockets {
 }
 
 /// Run the seeder until the DNS server exits or the process receives a shutdown signal.
-pub(crate) async fn run(config: SeederConfig) -> Result<()> {
+pub(crate) async fn run(config: LoadedConfig) -> Result<()> {
+    let LoadedConfig {
+        settings: config,
+        mut network_configs,
+    } = config;
     let dns_sockets = bind_dns_sockets(config.dns.listen_addr).await?;
 
     let user_agent = build_info::user_agent();
@@ -37,8 +46,11 @@ pub(crate) async fn run(config: SeederConfig) -> Result<()> {
     let mut crawler_guards = Vec::with_capacity(config.zones.len());
 
     for (network, zone) in &config.zones {
+        let network_config = network_configs
+            .remove(network)
+            .ok_or_else(|| eyre!("validation derives a network config for every zone"))?;
         let (seed_zone, crawler_guard) =
-            spawn_network_crawler(*network, zone, user_agent.clone()).await?;
+            spawn_network_crawler(*network, zone, network_config, user_agent.clone()).await?;
         seed_zones.push(seed_zone);
         crawler_guards.push(crawler_guard);
     }
@@ -95,16 +107,17 @@ pub(crate) async fn run(config: SeederConfig) -> Result<()> {
 async fn spawn_network_crawler(
     network: ZcashNetwork,
     zone: &ZoneConfig,
+    network_config: zebra_network::Config,
     user_agent: String,
 ) -> Result<(SeedZone, impl Send + 'static)> {
-    let network_config = zone.network_config(network)?;
-    let zcash_network = network_config.network.clone();
     let network_label = network.label();
-    let activation_target = activation::ActivationTarget::latest(&zcash_network);
-    let confirmation_path =
-        activation::confirmation_path(&network_config.cache_dir, &zcash_network);
-    let activation_confirmed =
-        activation::load_confirmation(confirmation_path.as_deref(), activation_target).await;
+    let CrawlerFloor {
+        network: zcash_network,
+        activation_target,
+        confirmation_path,
+        tip,
+        min_protocol_version,
+    } = crawler_floor(&network_config).await;
 
     tracing::info!(
         network = network_label,
@@ -118,16 +131,10 @@ async fn spawn_network_crawler(
         )
     });
 
-    // Keep the previous upgrade's floor until independent observations confirm
-    // that the compiled activation is safely buried, or load that exact
-    // confirmation from the local cache after a restart.
-    let tip = chain_tip::SeederChainTip::new(activation_target, activation_confirmed);
-    let min_protocol_version =
-        zebra_network::Version::min_remote_for_height(&zcash_network, tip.best_tip_height());
     tracing::info!(
         network = network_label,
         %min_protocol_version,
-        activation_confirmed,
+        activation_confirmed = tip.is_activation_confirmed(),
         "enforcing observed peer protocol-version floor"
     );
     gauge!(MIN_PROTOCOL_VERSION, LABEL_NETWORK => network_label)
@@ -179,6 +186,38 @@ async fn spawn_network_crawler(
     let crawler_guard = (peer_set, misbehavior_sender, activation_observer);
 
     Ok((seed_zone, crawler_guard))
+}
+
+/// The network a crawler serves and the protocol floor it starts with.
+pub(crate) struct CrawlerFloor {
+    pub(crate) network: Network,
+    pub(crate) activation_target: ActivationTarget,
+    pub(crate) confirmation_path: Option<PathBuf>,
+    pub(crate) tip: SeederChainTip,
+    pub(crate) min_protocol_version: Version,
+}
+
+/// Derive a crawler's starting floor from its validated network config.
+pub(crate) async fn crawler_floor(network_config: &zebra_network::Config) -> CrawlerFloor {
+    let network = network_config.network.clone();
+    let activation_target = ActivationTarget::latest(&network);
+    let confirmation_path = activation::confirmation_path(&network_config.cache_dir, &network);
+    let activation_confirmed =
+        activation::load_confirmation(confirmation_path.as_deref(), activation_target).await;
+
+    // Keep the previous upgrade's floor until independent observations confirm
+    // that the compiled activation is safely buried, or load that exact
+    // confirmation from the local cache after a restart.
+    let tip = SeederChainTip::new(activation_target, activation_confirmed);
+    let min_protocol_version = Version::min_remote_for_height(&network, tip.best_tip_height());
+
+    CrawlerFloor {
+        network,
+        activation_target,
+        confirmation_path,
+        tip,
+        min_protocol_version,
+    }
 }
 
 async fn bind_dns_sockets(listen_addr: SocketAddr) -> Result<DnsSockets> {

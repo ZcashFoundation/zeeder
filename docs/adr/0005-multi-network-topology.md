@@ -46,7 +46,8 @@ activation observer all use that network. Per-network metrics
 - This restores deployment parity with the CoreDNS seeder: one process, one IP,
   every network, which is the migration path operators expect.
 - A network-keyed map makes per-network uniqueness structural and keeps every
-  field overridable by environment variable (`ZEEDER__ZONES__MAINNET__DOMAIN`),
+  public zone field overridable by environment variable
+  (`ZEEDER__ZONES__MAINNET__DOMAIN`),
   so the env-driven Docker workflow still configures multiple zones. Additional
   nameservers use a comma-separated environment value. The config crate cannot
   populate an array of tables from environment variables, so an array shape
@@ -67,10 +68,18 @@ activation observer all use that network. Per-network metrics
 - A private test network can be crawled and served deterministically by pointing
   the testnet zone at its parameters and peers. Its peer cache and activation
   record are keyed by network name and magic, and it never dials the public
-  Testnet seeders. It keeps the `testnet` metric label and P2P port `18233`.
-- Custom Testnet parameters need a config file: the environment source lowercases
-  keys, and Zebra's activation-height names are case-sensitive. The config file
-  path can be set with `ZEEDER_CONFIG` for environment-only deployments.
+  Testnet seeders. Its magic must differ from public Testnet's, so it cannot
+  complete handshakes with public Testnet peers. It keeps the `testnet` metric
+  label and P2P port `18233`.
+- Custom Testnet parameters need a config file in practice: the environment
+  source lowercases keys, and Zebra's activation-height names are
+  case-sensitive. The config file path can be set with `ZEEDER_CONFIG` for
+  environment-only deployments.
+- A custom Testnet zone must take its parameters and its DNS names from the same
+  source. This stops environment variables written for a public deployment from
+  publishing a custom network's peers, including private addresses, under a
+  public domain. Zeeder cannot judge whether a domain written in the custom
+  Testnet file itself is public.
 
 - A single deployment serves both networks on one public IP and port 53.
 - Each zone serves a consistent NS RRset from every deployment. Its primary
@@ -95,8 +104,11 @@ activation observer all use that network. Per-network metrics
 
 - 2026-11-30: The testnet zone can crawl a custom Testnet. Zeeder passes
   `testnet_parameters` and `initial_testnet_peers` through to zebra-network's
-  own config parsing instead of defining a typed copy, requires an explicit peer
-  list, and rejects parameters that resolve to public Testnet.
+  own config parsing instead of defining a typed copy. A custom Testnet must use
+  a network magic distinct from public Testnet's, list at least one `host:port`
+  initial peer, and take its parameters and DNS names from the same
+  configuration source. Validation derives each zone's crawler configuration
+  once, and startup uses that value.
 
 ## Alternatives Considered
 

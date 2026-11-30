@@ -196,8 +196,10 @@ mod tests {
     use zebra_network::constants::{CURRENT_NETWORK_PROTOCOL_VERSION, MAX_PEER_MISBEHAVIOR_SCORE};
     use zebra_network::types::{MetaAddr, PeerServices};
 
+    use zebra_network::config::CacheDir;
+
     use super::*;
-    use crate::crawl::activation::ActivationTarget;
+    use crate::config::{SeederConfig, ZcashNetwork};
 
     const TEST_USER_AGENT: &str = "/zeeder-test/";
 
@@ -306,27 +308,29 @@ mod tests {
         assert_eq!(served, vec![IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))]);
     }
 
-    /// Healthy private custom-Testnet peers are served before activation.
-    ///
-    /// A small network never reaches the activation observer's quorum of
-    /// network groups, so its floor stays at the pre-activation version.
-    #[test]
-    fn private_testnet_peers_are_servable_without_activation_confirmation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        // NU5 at height 1 leaves the no-chain-tip fallback floor; at height 10
-        // the custom-network floor is already the current protocol version.
-        for nu5_height in [1, 10] {
-            let network = toml::from_str::<zebra_network::Config>(&format!(
+    /// Load a custom Testnet zone through Zeeder's own configuration path.
+    fn load_custom_testnet(
+        nu5_height: u32,
+    ) -> Result<zebra_network::Config, Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "zeeder-address-cache-custom-testnet-{nu5_height}-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            format!(
                 r#"
-network = "Testnet"
-initial_testnet_peers = ["10.0.0.1:18233"]
+[zones.testnet]
+domain = "testnet.seeder.example.com"
+nameserver = "ns-testnet.seeder.example.com"
+initial_testnet_peers = ["zebra-0.zebra:18233"]
 
-[testnet_parameters]
+[zones.testnet.testnet_parameters]
 network_name = "PrivateTestnet"
 network_magic = [0, 1, 0, 7]
 slow_start_interval = 0
 
-[testnet_parameters.activation_heights]
+[zones.testnet.testnet_parameters.activation_heights]
 BeforeOverwinter = 1
 Overwinter = 1
 Sapling = 1
@@ -335,11 +339,57 @@ Heartwood = 1
 Canopy = 1
 NU5 = {nu5_height}
 "#
-            ))?
-            .network;
-            let target = ActivationTarget::latest(&network);
-            let tip = SeederChainTip::new(target, false);
-            let floor = Version::min_remote_for_height(&network, tip.best_tip_height());
+            ),
+        )?;
+        let loaded = temp_env::with_vars(
+            [
+                ("ZEEDER__ZONES__TESTNET__DOMAIN", None::<&str>),
+                ("ZEEDER__ZONES__TESTNET__NAMESERVER", None),
+                ("ZEEDER__ZONES__TESTNET__ADDITIONAL_NAMESERVERS", None),
+                ("ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS", None),
+            ],
+            || SeederConfig::load_with_env(Some(path.clone())),
+        );
+        std::fs::remove_file(&path)?;
+
+        let mut network_config = loaded?
+            .network_configs
+            .remove(&ZcashNetwork::Testnet)
+            .ok_or("validation derives a network config for every zone")?;
+        network_config.cache_dir = CacheDir::disabled();
+        Ok(network_config)
+    }
+
+    /// Healthy private custom-Testnet peers are served before activation, at
+    /// the floor the crawler derives for the custom network.
+    ///
+    /// A small network never reaches the activation observer's quorum of
+    /// network groups, so its floor stays at the pre-activation version. Public
+    /// Testnet's pre-activation floor is `170_160`, so each case adds a peer whose
+    /// negotiated version is served under one floor and not the other.
+    #[tokio::test]
+    async fn private_testnet_peers_are_servable_at_the_custom_network_floor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // NU5 at height 1 leaves the no-chain-tip fallback floor; at height 10
+        // the custom-network floor is already the current protocol version.
+        for (nu5_height, expected_floor, boundary_version, boundary_served) in [
+            (1, Version(170_150), Version(170_150), true),
+            (10, Version(170_190), Version(170_180), false),
+        ] {
+            let crate::seeder::CrawlerFloor {
+                network,
+                activation_target,
+                tip,
+                min_protocol_version,
+                ..
+            } = crate::seeder::crawler_floor(&load_custom_testnet(nu5_height)?).await;
+
+            assert_eq!(network.magic().0, [0, 1, 0, 7], "NU5 at {nu5_height}");
+            assert!(!tip.is_activation_confirmed(), "NU5 at {nu5_height}");
+            assert_eq!(
+                min_protocol_version, expected_floor,
+                "NU5 at {nu5_height}: the crawler starts at the custom network's floor"
+            );
 
             let mut book = AddressBook::new(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), network.default_port()),
@@ -355,20 +405,33 @@ NU5 = {nu5_height}
                     false,
                 );
             }
+            let boundary_peer = peer([10, 0, 0, 4], network.default_port());
+            update_connected_peer_with_version(
+                &mut book,
+                boundary_peer,
+                PeerServices::NODE_NETWORK,
+                false,
+                boundary_version,
+            );
 
             let peers = servable_peers(
                 &book,
                 &network,
-                floor,
-                target.required_version,
+                min_protocol_version,
+                activation_target.required_version,
                 "testnet",
                 false,
             );
 
             assert_eq!(
                 peers.ipv4.len(),
-                3,
-                "NU5 at {nu5_height}: floor {floor:?} must admit current private peers"
+                if boundary_served { 4 } else { 3 },
+                "NU5 at {nu5_height}: floor {min_protocol_version:?} must admit current private peers"
+            );
+            assert_eq!(
+                peers.ipv4.contains(&boundary_peer),
+                boundary_served,
+                "NU5 at {nu5_height}: a peer at {boundary_version:?} is servable only above the custom floor"
             );
         }
         Ok(())

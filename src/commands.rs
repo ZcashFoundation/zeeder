@@ -84,9 +84,9 @@ impl SeederApp {
             Commands::Start => {
                 let config =
                     SeederConfig::load_with_env(config).wrap_err("failed to load configuration")?;
-                info!("Starting zeeder with config: {config:?}");
+                info!("Starting zeeder with config: {:?}", config.settings);
 
-                if let Some(metrics_config) = &config.metrics {
+                if let Some(metrics_config) = &config.settings.metrics {
                     crate::metrics::init(metrics_config.endpoint_addr)?;
                 }
 
@@ -95,8 +95,8 @@ impl SeederApp {
             Commands::PrintConfig => {
                 let config =
                     SeederConfig::load_with_env(config).wrap_err("failed to load configuration")?;
-                let rendered =
-                    toml::to_string_pretty(&config).wrap_err("failed to render config as TOML")?;
+                let rendered = toml::to_string_pretty(&config.settings)
+                    .wrap_err("failed to render config as TOML")?;
                 let mut stdout = std::io::stdout().lock();
                 stdout
                     .write_all(rendered.as_bytes())

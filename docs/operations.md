@@ -247,23 +247,30 @@ NU5 = 1
 
 zebra-network parses and validates `testnet_parameters` exactly as `zebrad`
 does, so the accepted fields and their rules are those of the Zebra release
-Zeeder is built with. Use the same parameters as the network's Zebra nodes,
-including a network magic distinct from public Testnet.
+Zeeder is built with. Use the same parameters as the network's Zebra nodes.
 
 Zeeder applies these rules:
 
-- `initial_testnet_peers` must list at least one peer. A custom Testnet never
-  uses the public Testnet seeders.
+- `network_magic` must differ from public Testnet's. Zebra already reserves
+  Mainnet's magic, but it accepts public Testnet's magic for a renamed network
+  whose consensus parameters match public Testnet. With that magic, the crawler
+  could complete handshakes with public Testnet peers and serve them.
+- `initial_testnet_peers` must list at least one peer, and each entry must be
+  `host:port`, with IPv6 addresses in brackets (`[fd00::1]:18233`). A custom
+  Testnet never uses the public Testnet seeders.
 - `initial_testnet_peers` without `testnet_parameters` is rejected, so public
   Testnet always uses zebra-network's default seeders.
-- Parameters that resolve to public Testnet are rejected, so a custom Testnet
-  never shares public Testnet's peer cache.
+- The zone's `testnet_parameters` and its `domain`, `nameserver`, and
+  `additional_nameservers` must come from the same source: all from the config
+  file, or all from the environment. See
+  [Publishing a custom Testnet](#publishing-a-custom-testnet).
 - Only the testnet zone accepts these fields.
 
-Set `testnet_parameters` in a config file. Environment variables cannot express
-it, because Zeeder lowercases environment keys and activation heights use
-names such as `NU5`. Environment variables still override the zone's other
-fields, including `initial_testnet_peers`.
+Set `testnet_parameters` and the zone's DNS names in the same config file.
+Environment variables can set individual parameters, but not names that need
+uppercase letters, such as the `NU5` activation height, because Zeeder
+lowercases environment keys. Environment variables can still override the
+zone's `ttl` and `initial_testnet_peers`.
 
 The custom network keeps the `testnet` zone key, metric label, and P2P port
 `18233`. Its peer cache and activation record use zebra-network's network
@@ -276,9 +283,31 @@ Zeeder serves custom Testnet peers that satisfy the ordinary
 `18233`. Private addresses are routable for this purpose. A small network never
 reaches the activation observer's quorum of 12 network groups, so its protocol
 floor stays below the newest configured activation, at the floor zebra-network
-already enforces during the handshake. Peers that complete a handshake are
-therefore served; Zebra nodes from the same release negotiate the current
-protocol version. `attest-activation` attests public network targets only.
+already enforces during the handshake. A completed handshake therefore passes
+the version check. The other servability rules still apply, so a peer on
+another port, an inbound-only peer, a stale peer, or a banned peer is not
+served. Zebra nodes from the same release negotiate the current protocol
+version. `attest-activation` attests public network targets only.
+
+#### Publishing a custom Testnet
+
+A custom Testnet zone serves the custom network's peers, including private
+addresses, under its own `domain`. Zeeder cannot tell whether a domain is
+publicly delegated, so it relies on the configuration source instead.
+
+Public deployments, such as the [GCP fleet](#gcp-fleet), set each zone's
+domain and nameservers through `ZEEDER__ZONES__*` environment variables. If a
+custom Testnet config file were loaded into such a deployment, the environment
+would override the file's domain and publish the custom network under the
+public Testnet name. Zeeder refuses to start in that case: when a zone sets
+`testnet_parameters`, every source that sets the parameters must also set the
+zone's DNS names, and every source that sets the zone's DNS names must also set
+the parameters. Public Mainnet and public Testnet zones are not affected.
+
+This check does not cover a config file whose own `domain` is publicly
+delegated. Such a file publishes its custom network's peers, including private
+addresses, under that domain. Review the `domain` and nameservers of every custom
+Testnet config file, and keep custom Testnet files out of public deployments.
 
 ## Docker Deployment
 
