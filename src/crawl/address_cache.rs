@@ -310,10 +310,11 @@ mod tests {
 
     /// Load a custom Testnet zone through Zeeder's own configuration path.
     fn load_custom_testnet(
+        test_name: &str,
         nu5_height: u32,
     ) -> Result<zebra_network::Config, Box<dyn std::error::Error>> {
         let path = std::env::temp_dir().join(format!(
-            "zeeder-address-cache-custom-testnet-{nu5_height}-{}.toml",
+            "zeeder-address-cache-{test_name}-{nu5_height}-{}.toml",
             std::process::id()
         ));
         std::fs::write(
@@ -382,7 +383,8 @@ NU5 = {nu5_height}
                 tip,
                 min_protocol_version,
                 ..
-            } = crate::seeder::crawler_floor(&load_custom_testnet(nu5_height)?).await;
+            } = crate::seeder::crawler_floor(&load_custom_testnet("servable-floor", nu5_height)?)
+                .await;
 
             assert_eq!(network.magic().0, [0, 1, 0, 7], "NU5 at {nu5_height}");
             assert!(!tip.is_activation_confirmed(), "NU5 at {nu5_height}");
@@ -432,6 +434,48 @@ NU5 = {nu5_height}
                 peers.ipv4.contains(&boundary_peer),
                 boundary_served,
                 "NU5 at {nu5_height}: a peer at {boundary_version:?} is servable only above the custom floor"
+            );
+        }
+        Ok(())
+    }
+
+    /// Before confirmation, the crawler's floor on a custom Testnet is above
+    /// the network's own floor only while the network is at its genesis block.
+    ///
+    /// The pre-activation tip can sit ahead of a new network's chain, but
+    /// zebra-network gives a custom Testnet the current protocol version as its
+    /// floor from block 1, so the crawler never asks more of a peer than the
+    /// network's own nodes do after genesis.
+    #[tokio::test]
+    async fn custom_testnet_crawler_floor_exceeds_the_network_floor_only_at_genesis()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use zebra_chain::block::Height;
+
+        for (nu5_height, heights_above_network_floor) in [(1, vec![]), (10, vec![0])] {
+            let crate::seeder::CrawlerFloor {
+                network,
+                activation_target,
+                tip,
+                min_protocol_version,
+                ..
+            } = crate::seeder::crawler_floor(&load_custom_testnet("genesis-floor", nu5_height)?)
+                .await;
+            assert!(!tip.is_activation_confirmed(), "NU5 at {nu5_height}");
+
+            assert_eq!(
+                Version::min_remote_for_height(&network, Height(1)),
+                activation_target.required_version,
+                "NU5 at {nu5_height}: the network's floor reaches the target version at block 1"
+            );
+
+            let above_network_floor: Vec<u32> = (0..=activation_target.confirmation_height.0)
+                .filter(|&height| {
+                    min_protocol_version > Version::min_remote_for_height(&network, Height(height))
+                })
+                .collect();
+            assert_eq!(
+                above_network_floor, heights_above_network_floor,
+                "NU5 at {nu5_height}: crawler floor {min_protocol_version:?}"
             );
         }
         Ok(())

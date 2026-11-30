@@ -286,7 +286,10 @@ already enforces during the handshake. A completed handshake therefore passes
 the version check. The other servability rules still apply, so a peer on
 another port, an inbound-only peer, a stale peer, or a banned peer is not
 served. Zebra nodes from the same release negotiate the current protocol
-version. `attest-activation` attests public network targets only.
+version. Before the chain's first block the seeder may already require the
+current protocol version, so peers running an older release are not served at
+genesis. From block 1 the network's own nodes apply the same floor.
+`attest-activation` attests public network targets only.
 
 #### Publishing a custom Testnet
 

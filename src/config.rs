@@ -1112,6 +1112,40 @@ NU5 = 1
         );
     }
 
+    /// Without checkpoints, Zebra requires Canopy, and so Overwinter, at height 1.
+    ///
+    /// The crawler's pre-activation floor exceeds a custom network's own floor
+    /// only at the genesis block because of this rule.
+    #[test]
+    fn custom_testnet_without_checkpoints_must_activate_canopy_at_height_one() {
+        let parameters = r#"
+[zones.testnet.testnet_parameters]
+network_name = "PrivateTestnet"
+network_magic = [0, 1, 0, 7]
+slow_start_interval = 0
+
+[zones.testnet.testnet_parameters.activation_heights]
+BeforeOverwinter = 1
+Overwinter = 2
+Sapling = 2
+Blossom = 2
+Heartwood = 2
+Canopy = 2
+NU5 = 2
+"#;
+        let config = load_toml(
+            "custom-testnet-late-canopy",
+            &format!("{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}{parameters}"),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "checkpoints must be provided for block heights below the mandatory checkpoint height",
+            "Zebra rejects a custom Testnet that activates Canopy after height 1 without checkpoints",
+        );
+    }
+
     /// Each of these parameter sets would let the crawler handshake with
     /// public peers. Zebra rejects Mainnet's magic itself and accepts the rest.
     #[test]
