@@ -37,7 +37,7 @@ The algorithm treats missing evidence conservatively. Failed and timed-out probe
 
 ## Consequences
 
-- Zeeder can be deployed before activation without removing nodes that satisfy the previous protocol floor.
+- On Mainnet and public Testnet, Zeeder can be deployed before activation without removing nodes that satisfy the previous protocol floor.
 - Each Zeeder instance decides independently from the peers it has discovered, so the design adds no node or endpoint dependency.
 - Each observation sweep opens at most 64 concurrent isolated handshakes.
 - The protocol floor can rise later than the chain reaches the confirmation height when the address book lacks 12 groups or fewer than 75% of groups qualify.

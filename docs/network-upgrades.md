@@ -1,10 +1,10 @@
 # Network Upgrade Runbook
 
-Zeeder can be deployed before a network upgrade without dropping nodes that remain valid under the previous protocol version. A dependency bump supplies a new activation target; the running seeder raises its protocol floor only after its own diverse peer observations show that the activation is safely buried.
+On Mainnet and public Testnet, Zeeder can be deployed before a network upgrade without dropping nodes that remain valid under the previous protocol version. A dependency bump supplies a new activation target; the running seeder raises its protocol floor only after its own diverse peer observations show that the activation is safely buried.
 
 ## Activation Model
 
-Each network crawler starts immediately below the newest activation height compiled into zebra-chain, which keeps zebra-network's handshake at the previous protocol-version floor. The activation observer then samples recently live peers from Zeeder's own address book through isolated Zcash handshakes. It does not query a configured node, remote procedure call endpoint, block explorer, or public API.
+Each Mainnet and public Testnet crawler starts immediately below the newest activation height compiled into zebra-chain, which keeps zebra-network's handshake at the previous protocol-version floor. The activation observer then samples recently live peers from Zeeder's own address book through isolated Zcash handshakes. It does not query a configured node, remote procedure call endpoint, block explorer, or public API.
 
 The floor advances only after all of these conditions hold:
 
@@ -19,6 +19,10 @@ Before it raises the floor, Zeeder atomically writes an activation record beside
 
 The confirmation height is 1,000 blocks after activation, so the delay follows the target's block spacing: about 20.8 hours at 75 seconds, and about 6.9 hours at 25 seconds.
 
+### Custom Testnet
+
+A custom Testnet does not use observed activation. Zeeder enforces the current protocol version of the Zebra release it is built with from startup, with no observation, activation record, or attestation. Deploying a Zeeder built on a Zebra release with a higher current protocol version therefore raises the floor immediately: the network's nodes still on the older release are refused, and the zone can serve no peers until they upgrade. Upgrade the custom network's nodes before, or together with, Zeeder. [Custom Testnet](operations.md#custom-testnet) in the operations guide explains the floor.
+
 ## Maintainer Procedure
 
 Trigger this procedure when a Zebra release sets an upgrade activation height for any supported network.
@@ -30,7 +34,7 @@ Trigger this procedure when a Zebra release sets an upgrade activation height fo
 5. Fix Zebra API changes, and update any documentation invalidated by the release.
 6. Release Zeeder through the [release process](development.md#release-process).
 
-Deploying promptly gives the observer time to populate a diverse address book before activation. Deployment does not itself remove peers on the previous protocol version, because the floor does not move at deploy time.
+On Mainnet and public Testnet, deploying promptly gives the observer time to populate a diverse address book before activation. Deployment does not itself remove peers on the previous protocol version, because the floor does not move at deploy time. A custom Testnet's floor does move at deploy time; see [Custom Testnet](#custom-testnet).
 
 After activation, upgraded peers refuse handshakes from a seeder that advertises an older protocol version. A seeder built before the target is known therefore loses those peers, so deploy a release that includes the target before activation.
 
@@ -108,7 +112,7 @@ An observed or operator-attested confirmation is sticky because the matching rec
 | Question | Answer |
 |----------|--------|
 | Does an upgrade require Zeeder configuration changes? | No |
-| Can the new image be deployed before activation? | Yes; deployment keeps the previous floor. After activation, upgraded peers refuse a seeder that advertises an older protocol version, so a seeder built before the target is known loses them |
+| Can the new image be deployed before activation? | Yes on Mainnet and public Testnet; deployment keeps the previous floor. After activation, upgraded peers refuse a seeder that advertises an older protocol version, so a seeder built before the target is known loses them. On a custom Testnet, upgrade the network's nodes first; see [Custom Testnet](#custom-testnet) |
 | What causes the floor to rise? | 75% of a uniform sample of 12 to 64 network groups qualifying across 3 consecutive sweeps, at least 125 seconds apart, after the confirmation height |
 | Does Zeeder depend on a node or endpoint? | No; each instance observes peers from its own address book |
 | Must the peer cache be cleared? | No; preserve it for observation and restart continuity |

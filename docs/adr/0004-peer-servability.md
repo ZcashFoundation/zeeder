@@ -27,7 +27,7 @@ Serve a peer only when it is *servable*: recently handshaked (`was_recently_live
 - Inbound-provenance and misbehaving peers are no longer advertised over DNS.
 - One tested predicate owns the decision, and rejection reasons are exported via `zeeder_peers_unservable{reason}`.
 - The served set is smaller than the raw address book; on sparse networks such as testnet or IPv6, it can be thin. Watch `zeeder_peers_servable`.
-- The floor remains at the previous upgrade until ADR 0007's observer confirms the newest compiled target. The runbook in `docs/network-upgrades.md` owns the dependency bump and operational procedure.
+- On Mainnet and public Testnet, the floor remains at the previous upgrade until ADR 0007's observer confirms the newest compiled target. A custom Testnet starts at its compiled Zebra release's current protocol version, as ADR 0007 decides. The runbook in `docs/network-upgrades.md` owns the dependency bump and operational procedure.
 - Before that confirmation, target-version peers fill each DNS response before previous-version fallback peers.
 
 ## Revision History
@@ -37,6 +37,7 @@ Serve a peer only when it is *servable*: recently handshaked (`was_recently_live
 - 2026-07-21: ADR 0007 replaced deploy-time floor changes with observed activation and added explicit reclassification of negotiated versions.
 - 2026-07-27: DNS responses began preferring compiled-target peers while retaining the independently observed admission floor.
 - 2026-09-25: zebra-network 13 replaced per-entry misbehavior scores with bans on whole peer groups (one IPv4 address or one IPv6 `/64`) held by the address book. The misbehavior gate now asks the address book, and a ban also excludes the banned address's `/64` siblings.
+- 2026-11-30: The previous-floor consequence now applies only to Mainnet and public Testnet. ADR 0007 starts a custom Testnet at its compiled Zebra release's current protocol version.
 
 ## Alternatives Considered
 

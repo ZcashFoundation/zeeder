@@ -1021,9 +1021,12 @@ docker compose -f compose.yml up -d
 ```
 
 A Zebra network-upgrade release needs nothing beyond replacing the binary or
-image while preserving the cache. The new target does not raise the floor at
-deployment time; the [network upgrade runbook](network-upgrades.md) covers
-observed activation, verification, and recovery.
+image while preserving the cache. On Mainnet and public Testnet, the new target
+does not raise the floor at deployment time; the
+[network upgrade runbook](network-upgrades.md) covers observed activation,
+verification, and recovery. A custom Testnet's floor can rise at deployment, so
+read the runbook's [Custom Testnet](network-upgrades.md#custom-testnet) section
+before upgrading one.
 
 ### Cache Persistence
 

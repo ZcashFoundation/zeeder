@@ -160,7 +160,7 @@ sequenceDiagram
 
 **Our usage:**
 - Initialize one independent crawler per configured network, each with a dummy inbound service (reject all)
-- Pass each crawler an observed `SeederChainTip`, so the handshake stays at the previous floor until the activation observer confirms the compiled target
+- Pass each crawler an observed `SeederChainTip`, so on Mainnet and public Testnet the handshake stays at the previous floor until the activation observer confirms the compiled target; a custom Testnet's tip starts at that target
 - Read each network's Address Book for its servable peers
 - Probe 1 recently live peer per network group only while a compiled activation remains unconfirmed
 - Hold one peer-set handle per network for the process lifetime (dropping it stops that network's crawl)
