@@ -25,6 +25,8 @@ Before raising the floor, Zeeder atomically persists an exact record of the acti
 
 Admission and serving order remain separate decisions. Until the observer confirms activation, peers at the previous protocol floor remain admissible, but each DNS address-family response is filled from peers at the compiled target version first. Previous-version peers are shuffled separately and used only to fill remaining response capacity.
 
+A custom Testnet is the exception. zebra-network requires its own current protocol version on a custom Testnet from the network's first upgrade after `BeforeOverwinter`, so there is no earlier valid floor to keep while observing. The crawler starts a custom Testnet's tip at the newest activation height, which enforces that version from startup. It runs no observation sweeps, reads and writes no activation record, and cannot be attested.
+
 ## Rationale
 
 Network-group voting limits the weight of many addresses from one prefix, while uniform selection prevents prefixes containing more addresses from gaining extra sampling weight. The 64-group cap bounds concurrent handshakes and prevents an attacker-influenced address book from expanding the quorum denominator. The minimum group count prevents a small, internally consistent view from deciding activation, and a fixed 75% threshold requires a supermajority without allowing a stalled minority to block the transition indefinitely. Requiring 3 spaced sweeps rejects brief height spikes and transient partitions. The probe timeout is added to Zebra's reconnection delay because a peer may accept a probe up to that long after a sweep starts.
@@ -35,7 +37,7 @@ The algorithm treats missing evidence conservatively. Failed and timed-out probe
 
 ## Consequences
 
-- Zeeder can be deployed before activation without removing nodes that satisfy the previous protocol floor.
+- On Mainnet and public Testnet, Zeeder can be deployed before activation without removing nodes that satisfy the previous protocol floor.
 - Each Zeeder instance decides independently from the peers it has discovered, so the design adds no node or endpoint dependency.
 - Each observation sweep opens at most 64 concurrent isolated handshakes.
 - The protocol floor can rise later than the chain reaches the confirmation height when the address book lacks 12 groups or fewer than 75% of groups qualify.
@@ -43,14 +45,15 @@ The algorithm treats missing evidence conservatively. Failed and timed-out probe
 - After confirmation, the servable-peer cache rechecks each peer's negotiated version against the new floor, which removes handshakes admitted under the previous floor from DNS responses immediately.
 - Peer start heights remain self-reported. An attacker that controls at least 75% of the sampled network groups, or fully eclipses a seeder, can still cause a false confirmation; this design raises the cost of false evidence but cannot authenticate chain work. A false confirmation is durable and remains active across restarts until an operator deletes its exact `.activation` record.
 - Operators must persist the cache directory for confirmation to survive a restart. Losing the record, or loading a dependency whose compiled target no longer matches it (which Zeeder ignores with a warning), returns the floor to the previous upgrade, even after activation, until fresh observation or an explicit operator attestation confirms the new target.
-- A small custom Testnet, such as a private test network, never reaches 12 network groups, so the observer never confirms its newest activation. Its floor stays at the pre-activation floor, which is the same floor zebra-network enforces during the handshake, so every peer that completes a handshake still passes the version check. For a custom Testnet, zebra-network requires the current protocol version for every upgrade after `BeforeOverwinter`, so this floor already equals the target unless no such upgrade is active below the newest one; then it is the no-chain-tip fallback floor. The pre-activation height can be ahead of a new network's chain, so before the chain's first block the seeder may already require the current protocol version, and peers running an older release are not served at genesis. From block 1 the network's own nodes apply the same floor, because Zebra requires a custom Testnet without its own checkpoints to activate Canopy at height 1.
+- A custom Testnet, such as a private test network, reaches its final floor at startup, even when it is too small to reach 12 network groups. Zeeder never serves a peer that the network's nodes from the same Zebra release reject. It is stricter than those nodes only before the network's first upgrade after `BeforeOverwinter`: at the genesis block when the network has no checkpoints, because Zebra then requires Canopy at height 1, or until a later first upgrade when it has its own checkpoints. Peers running an older Zebra release are not served there.
+- A custom Testnet's seeder and nodes must use Zebra releases with the same protocol version, because each release requires its own current version from the network's first upgrade. The exception depends on zebra-network giving every custom Testnet upgrade after `BeforeOverwinter` the same floor, and a test fails if a dependency update changes that.
 - Operators can explicitly attest a compiled target that is already past its confirmation height when the observer cannot confirm it. The command requires all target fields to match the compiled dependency values, but it deliberately bypasses peer observation and therefore transfers the activation decision to the operator.
 
 ## Revision History
 
 - 2026-10-05: NU7's 25-second target spacing shortens the confirmation delay to about 6.9 hours. Sweeps are spaced at least 125 seconds apart to respect Zebra's per-IP reconnection limit. Operator attestation now covers any compiled target past its confirmation height that the observer cannot confirm, not only bootstrap migrations.
 
-- 2026-11-30: Activation records use zebra-network's network directory name, which matches the public network names and adds the network magic for a custom Testnet. A small custom Testnet never confirms activation and serves its peers at the pre-activation floor. That floor can exceed the network's own floor only at the genesis block.
+- 2026-11-30: A custom Testnet enforces its Zebra release's current protocol version from startup, without observation, an activation record, or attestation, because zebra-network gives it no earlier floor after `BeforeOverwinter`. Activation records use zebra-network's network directory name, which keeps the public network names.
 
 ## Alternatives Considered
 
@@ -60,3 +63,5 @@ The algorithm treats missing evidence conservatively. Failed and timed-out probe
 - Use the arithmetic mean: rejected because outliers distort it and raw address counts give Sybil addresses excessive weight.
 - Wait for every peer: rejected because stale, stalled, or abandoned nodes could prevent activation forever.
 - Use wall-clock time alone: rejected because network activation is height-based and block production can vary.
+- Let operators attest a custom Testnet's target: rejected because the command would need the service's whole configuration, including values set only in its environment, and the seeder would serve peers that the network's nodes reject until an operator acted. The record must also match the compiled protocol version exactly, so a Zeeder built with a different Zebra release would silently return to the lower floor.
+- Lower the observer's group quorum for custom Testnets: rejected because a few peers would decide activation, the floor would still lag the network, and it would add a second quorum policy.

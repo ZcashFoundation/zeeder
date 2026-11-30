@@ -829,9 +829,6 @@ NU5 = 1
             Some(peer_cache),
             cache_dir.peer_cache_file_path(&public_testnet)
         );
-        let confirmation = crate::crawl::activation::confirmation_path(cache_dir, network)
-            .ok_or_else(|| eyre!("the default cache is enabled"))?;
-        assert!(confirmation.ends_with("network/privatetestnet-00010007.activation"));
 
         assert_eq!(
             crawler_config(&config, ZcashNetwork::Mainnet)?.network,
@@ -1114,8 +1111,8 @@ NU5 = 1
 
     /// Without checkpoints, Zebra requires Canopy, and so Overwinter, at height 1.
     ///
-    /// The crawler's pre-activation floor exceeds a custom network's own floor
-    /// only at the genesis block because of this rule.
+    /// Because of this rule, the crawler's floor on a custom Testnet without
+    /// checkpoints exceeds the network's own floor only at the genesis block.
     #[test]
     fn custom_testnet_without_checkpoints_must_activate_canopy_at_height_one() {
         let parameters = r#"

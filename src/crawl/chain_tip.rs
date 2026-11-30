@@ -33,7 +33,7 @@ pub(crate) struct SeederChainTip {
 }
 
 impl SeederChainTip {
-    /// Start at the previous upgrade, or at the target when already persisted.
+    /// Start at the previous upgrade, or at the target when already confirmed.
     pub(crate) fn new(target: ActivationTarget, confirmed: bool) -> Self {
         let initial_height = if confirmed {
             target.activation_height

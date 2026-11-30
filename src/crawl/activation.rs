@@ -118,6 +118,16 @@ impl ActivationTarget {
     }
 }
 
+/// Return whether the crawler must observe this network's newest activation
+/// before raising its floor. Only Mainnet and public Testnet do.
+///
+/// zebra-network requires its current protocol version on a custom Testnet from
+/// the first upgrade after `BeforeOverwinter`, so there is no earlier floor to
+/// keep while observing.
+pub(crate) fn observes_activation(network: &Network) -> bool {
+    !matches!(network, Network::Testnet(params) if !params.is_default_testnet() && !params.is_regtest())
+}
+
 /// Return the persisted confirmation path beside zebra-network's peer cache.
 pub(crate) fn confirmation_path(cache_dir: &CacheDir, network: &Network) -> Option<PathBuf> {
     cache_dir.cache_dir().map(|cache_dir| {
@@ -661,29 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn three_private_peers_never_confirm_activation() {
-        let candidates = (1..=3)
-            .map(|host| {
-                PeerSocketAddr::from(SocketAddr::new(
-                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
-                    18233,
-                ))
-            })
-            .collect();
-        let sampled = sample_network_group_candidates(candidates);
-        let all_ready = SweepEvidence {
-            total_groups: sampled.len(),
-            ready_groups: sampled.len(),
-        };
-        let mut gate = ActivationGate::default();
-
-        assert_eq!(sampled.len(), 1, "one IPv4 /16 is one network group");
-        for _ in 0..10 {
-            assert!(!gate.observe(all_ready));
-        }
-    }
-
-    #[test]
     fn network_groups_use_ipv4_16_and_ipv6_32_prefixes() {
         assert_eq!(
             network_group(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))),
@@ -909,6 +896,20 @@ mod tests {
         assert!(
             ActivationTarget::latest(&Network::new_default_testnet())
                 .matches_confirmation_record(record)
+        );
+    }
+
+    #[test]
+    fn public_networks_keep_their_released_activation_record_names() {
+        let cache_dir = CacheDir::custom_path("/cache/zebra");
+
+        assert_eq!(
+            confirmation_path(&cache_dir, &Network::Mainnet),
+            Some(PathBuf::from("/cache/zebra/network/mainnet.activation")),
+        );
+        assert_eq!(
+            confirmation_path(&cache_dir, &Network::new_default_testnet()),
+            Some(PathBuf::from("/cache/zebra/network/testnet.activation")),
         );
     }
 

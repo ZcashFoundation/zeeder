@@ -10,7 +10,7 @@ Raw address-book membership is not enough. Gossiped, stale, inbound-provenance, 
 
 ## Zone
 
-A zone binds one Zcash network to its authoritative DNS identity: a `domain`, an out-of-zone `nameserver`, and a `ttl`. One process serves a set of zones, one per network, configured as a map keyed by network (`[zones.mainnet]`, `[zones.testnet]`). Each zone has its own crawler and its own servable-peer cache. The testnet zone crawls public Testnet unless it configures a custom Testnet (`testnet_parameters` and `initial_testnet_peers`); the zone derives its network once, and that network drives its handshake, peer cache, protocol floor, servability, and activation observer.
+A zone binds one Zcash network to its authoritative DNS identity: a `domain`, an out-of-zone `nameserver`, and a `ttl`. One process serves a set of zones, one per network, configured as a map keyed by network (`[zones.mainnet]`, `[zones.testnet]`). Each zone has its own crawler and its own servable-peer cache. The testnet zone crawls public Testnet unless it configures a custom Testnet (`testnet_parameters` and `initial_testnet_peers`); the zone derives its network once, and that network drives its handshake, peer cache, protocol floor, and servability, and, on a public network, its activation observer.
 
 A query is routed to the zone whose domain contains the query name. Within the matched zone, exact-name A and AAAA queries return servable peers when that address family has entries, or NODATA with SOA when it is empty; exact-name SOA and NS queries return synthesized zone metadata; unsupported exact-name queries and deeper in-zone names return NODATA with SOA. A name outside every zone returns REFUSED. Zone domains must be disjoint so routing is unambiguous.
 
@@ -31,6 +31,8 @@ Rate-limited packets increment `zeeder_dns_rate_limited_total`.
 ## Protocol-Version Floor
 
 The protocol-version floor is the minimum peer protocol version zebra-network accepts during handshake. Each network's `SeederChainTip` starts immediately below the newest compiled activation and advances only after Zeeder observes a fixed, diverse quorum beyond the reorganization-safe confirmation height. The servability predicate also checks each successful handshake's recorded negotiated version, so peers admitted before the transition stop appearing in DNS after the floor rises.
+
+A custom Testnet is the exception: zebra-network gives it one floor, its current protocol version, from the first upgrade after `BeforeOverwinter`, so its `SeederChainTip` starts at the newest activation and is never observed.
 
 The floor is reported per network through `zeeder_min_protocol_version` with a `network` label. [ADR 0007](docs/adr/0007-observed-network-upgrade-activation.md) defines activation evidence, and a Zebra release that supplies a new target is handled through the runbook in `docs/network-upgrades.md`.
 

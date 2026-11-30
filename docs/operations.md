@@ -272,24 +272,33 @@ parameters, domain, or nameservers. Of the zone's fields, only `ttl` and
 `initial_testnet_peers` can be overridden from the environment.
 
 The custom network keeps the `testnet` zone key, metric label, and P2P port
-`18233`. Its peer cache and activation record use zebra-network's network
-directory name, which includes the network magic (for example
-`privatetestnet-00010007.peers`), so they never collide with public Testnet's
-files.
+`18233`. Its peer cache uses zebra-network's network directory name, which
+includes the network magic (for example `privatetestnet-00010007.peers`), so it
+never collides with public Testnet's file.
 
 Zeeder serves custom Testnet peers that satisfy the ordinary
 [servability](../CONTEXT.md#servable) rules, including the network default port
-`18233`. Private addresses are routable for this purpose. A small network never
-reaches the activation observer's quorum of 12 network groups, so its protocol
-floor stays below the newest configured activation, at the floor zebra-network
-already enforces during the handshake. A completed handshake therefore passes
-the version check. The other servability rules still apply, so a peer on
-another port, an inbound-only peer, a stale peer, or a banned peer is not
-served. Zebra nodes from the same release negotiate the current protocol
-version. Before the chain's first block the seeder may already require the
-current protocol version, so peers running an older release are not served at
-genesis. From block 1 the network's own nodes apply the same floor.
-`attest-activation` attests public network targets only.
+`18233`. Private addresses are routable for this purpose. The other
+servability rules still apply, so a peer on another port, an inbound-only peer,
+a stale peer, or a banned peer is not served.
+
+A custom Testnet's protocol floor does not wait for observed activation.
+zebra-network requires its current protocol version on a custom Testnet from
+the network's first upgrade after `BeforeOverwinter`, so there is no earlier
+floor to keep. Zeeder enforces that version from startup, without the
+activation observer or an activation record, and `attest-activation` does not
+apply. `zeeder_activation_confirmed` is always `1` for a custom Testnet.
+
+The seeder is stricter than the network's own nodes only before that first
+upgrade: at the genesis block of a network without checkpoints, which Zebra
+requires to activate Canopy at height 1, or until a later first upgrade on a
+network with its own checkpoints. Peers running an older Zebra release are not
+served then.
+
+Use a Zeeder built with the same Zebra release as the network's nodes. After
+that first upgrade, a handshake between Zebra releases with different protocol
+versions fails, because the newer release rejects the older one. The seeder
+would then serve no peers, and `zeeder_peers_servable` would alert.
 
 #### Publishing a custom Testnet
 
@@ -783,7 +792,7 @@ distinguishable.
 | `zeeder_activation_ready_groups` | Gauge | `network=mainnet\|testnet` | Groups qualifying in the latest in-process activation sweep | below 75% of total after confirmation height, where the floor is below the compiled target |
 | `zeeder_activation_total_groups` | Gauge | `network=mainnet\|testnet` | Groups sampled in the latest in-process activation sweep | < 12 after confirmation height, where the floor is below the compiled target |
 | `zeeder_activation_qualifying_sweeps` | Gauge | `network=mainnet\|testnet` | Consecutive qualifying in-process activation sweeps | remains < 3 after confirmation height, where the floor is below the compiled target |
-| `zeeder_activation_confirmed` | Gauge | `network=mainnet\|testnet` | `1` once the compiled activation target is confirmed, by observation or a persisted record; `0` while observing | `0` long after confirmation height |
+| `zeeder_activation_confirmed` | Gauge | `network=mainnet\|testnet` | `1` once the compiled activation target is confirmed, by observation or a persisted record, and always `1` for a custom Testnet; `0` while observing | `0` long after confirmation height |
 | `zeeder_activation_probes_total` | Counter | `network=mainnet\|testnet`, `outcome=ready\|connect_failed\|handshake_closed\|handshake_timeout\|handshake_failed\|below_confirmation_height\|outdated_version\|not_full_node\|probe_task_failed` | Activation probes by outcome; non-ready outcomes report the first unmet condition | non-`ready` outcomes dominate `increase()` over a recent window after confirmation height; any `probe_task_failed` |
 | `zeeder_build_info` | Gauge | `version`, `git_sha`, `network` | Build and network identification | - |
 | `zeeder_mutex_poisoning_total` | Counter | `network=mainnet\|testnet` | Mutex poisoning events | > 0 |
@@ -804,12 +813,13 @@ their values combine both crawlers. Use the `zeeder_*` metrics above for
 per-network monitoring.
 
 Scope activation alerts to networks where `zeeder_activation_confirmed` is `0`.
-A network confirmed from a persisted record returns from its observer
-immediately: it publishes zero for the ready-group, total-group, and
-qualifying-sweep gauges and no probe outcomes, so those values do not indicate
-a problem there. While the floor is below the target, a low ready-group count is
-expected until upgraded groups reach 75%. When it stays low after the
-confirmation height, the `zeeder_activation_probes_total` outcomes say why:
+A network confirmed from a persisted record, and a custom Testnet, which needs
+no confirmation, return from the observer immediately: each publishes zero for
+the ready-group, total-group, and qualifying-sweep gauges and no probe
+outcomes, so those values do not indicate a problem there. While the floor is
+below the target, a low ready-group count is expected until upgraded groups
+reach 75%. When it stays low after the confirmation height, the
+`zeeder_activation_probes_total` outcomes say why:
 
 - `connect_failed`: the TCP connection failed, for example because nothing
   listens on the peer's port.
@@ -1011,9 +1021,12 @@ docker compose -f compose.yml up -d
 ```
 
 A Zebra network-upgrade release needs nothing beyond replacing the binary or
-image while preserving the cache. The new target does not raise the floor at
-deployment time; the [network upgrade runbook](network-upgrades.md) covers
-observed activation, verification, and recovery.
+image while preserving the cache. On Mainnet and public Testnet, the new target
+does not raise the floor at deployment time; the
+[network upgrade runbook](network-upgrades.md) covers observed activation,
+verification, and recovery. A custom Testnet's floor can rise at deployment, so
+read the runbook's [Custom Testnet](network-upgrades.md#custom-testnet) section
+before upgrading one.
 
 ### Cache Persistence
 
@@ -1023,7 +1036,7 @@ observed activation, verification, and recovery.
 - Docker sets `XDG_CACHE_HOME=/cache`, so the caches live under
   `/cache/zebra/network/`.
 - The same directory stores `mainnet.activation` and `testnet.activation`
-  confirmation records (`<name>-<magic>.activation` for a custom Testnet). Persist it so a confirmed floor remains monotonic
+  confirmation records. Persist it so a confirmed floor remains monotonic
   across restarts and fleet rolls.
 - Deleting the cache is safe, but Zeeder returns to the previous floor and
   observes the compiled activation again before recreating its confirmation.

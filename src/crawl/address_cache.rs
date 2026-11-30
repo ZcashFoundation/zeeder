@@ -189,10 +189,12 @@ fn shuffled_version_preferred_peers(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use tracing::Span;
-    use zebra_chain::parameters::Network;
+    use zebra_chain::block::{self, Height};
+    use zebra_chain::parameters::{Network, NetworkUpgrade, testnet::ConfiguredCheckpoints};
     use zebra_network::constants::{CURRENT_NETWORK_PROTOCOL_VERSION, MAX_PEER_MISBEHAVIOR_SCORE};
     use zebra_network::types::{MetaAddr, PeerServices};
 
@@ -308,13 +310,61 @@ mod tests {
         assert_eq!(served, vec![IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))]);
     }
 
+    /// Custom Testnet shapes: a name, and the first upgrade that activates after
+    /// height 1, if any.
+    ///
+    /// Zebra requires Canopy, and every upgrade before it, at height 1 on a
+    /// network without checkpoints, so only the checkpointed shape activates
+    /// `Overwinter` through `Heartwood` at their own heights.
+    const CUSTOM_TESTNET_SHAPES: [(&str, Option<NetworkUpgrade>); 3] = [
+        ("every-upgrade-at-height-one", None),
+        ("upgrades-spaced-after-canopy", Some(NetworkUpgrade::Nu5)),
+        (
+            "upgrades-spaced-after-before-overwinter",
+            Some(NetworkUpgrade::Overwinter),
+        ),
+    ];
+
     /// Load a custom Testnet zone through Zeeder's own configuration path.
+    ///
+    /// The network activates every compiled upgrade after `Genesis`: each one
+    /// before `first_spaced` at height 1, and each one from `first_spaced` on
+    /// ten blocks after the previous one. When Canopy activates after height 1,
+    /// the network gets the checkpoints Zebra requires below Canopy. The early
+    /// NU7 lengthens the default funding streams, so Zebra repeats their
+    /// addresses to cover them.
     fn load_custom_testnet(
         test_name: &str,
-        nu5_height: u32,
+        first_spaced: Option<NetworkUpgrade>,
     ) -> Result<zebra_network::Config, Box<dyn std::error::Error>> {
+        let mut height = 1;
+        let mut canopy_height = height;
+        let mut activation_heights = String::new();
+        for upgrade in NetworkUpgrade::iter().filter(|&upgrade| upgrade > NetworkUpgrade::Genesis) {
+            if first_spaced.is_some_and(|first_spaced| upgrade >= first_spaced) {
+                height += 10;
+            }
+            if upgrade == NetworkUpgrade::Canopy {
+                canopy_height = height;
+            }
+            writeln!(
+                activation_heights,
+                "{} = {height}",
+                toml::Value::try_from(upgrade)?
+            )?;
+        }
+        let checkpoints = if canopy_height > 1 {
+            let checkpoints = ConfiguredCheckpoints::HeightsAndHashes(vec![
+                (Height(0), Network::new_default_testnet().genesis_hash()),
+                (Height(canopy_height - 1), block::Hash([1; 32])),
+            ]);
+            format!("checkpoints = {}\n", toml::Value::try_from(checkpoints)?)
+        } else {
+            String::new()
+        };
+
         let path = std::env::temp_dir().join(format!(
-            "zeeder-address-cache-{test_name}-{nu5_height}-{}.toml",
+            "zeeder-address-cache-{test_name}-{}.toml",
             std::process::id()
         ));
         std::fs::write(
@@ -330,16 +380,10 @@ initial_testnet_peers = ["zebra-0.zebra:18233"]
 network_name = "PrivateTestnet"
 network_magic = [0, 1, 0, 7]
 slow_start_interval = 0
-
+extend_funding_stream_addresses_as_required = true
+{checkpoints}
 [zones.testnet.testnet_parameters.activation_heights]
-BeforeOverwinter = 1
-Overwinter = 1
-Sapling = 1
-Blossom = 1
-Heartwood = 1
-Canopy = 1
-NU5 = {nu5_height}
-"#
+{activation_heights}"#
             ),
         )?;
         let loaded = temp_env::with_vars(
@@ -361,36 +405,35 @@ NU5 = {nu5_height}
         Ok(network_config)
     }
 
-    /// Healthy private custom-Testnet peers are served before activation, at
-    /// the floor the crawler derives for the custom network.
+    /// Healthy private custom-Testnet peers are served at the custom network's
+    /// floor, which the crawler enforces from startup.
     ///
-    /// A small network never reaches the activation observer's quorum of
-    /// network groups, so its floor stays at the pre-activation version. Public
-    /// Testnet's pre-activation floor is `170_160`, so each case adds a peer whose
-    /// negotiated version is served under one floor and not the other.
+    /// The network's own nodes reject a peer below the current protocol version
+    /// from their first upgrade after `BeforeOverwinter`, so neither a peer at
+    /// `170_150`, the no-chain-tip fallback floor, nor one at `170_180`, public
+    /// Testnet's NU7 version, is served.
     #[tokio::test]
     async fn private_testnet_peers_are_servable_at_the_custom_network_floor()
     -> Result<(), Box<dyn std::error::Error>> {
-        // NU5 at height 1 leaves the no-chain-tip fallback floor; at height 10
-        // the custom-network floor is already the current protocol version.
-        for (nu5_height, expected_floor, boundary_version, boundary_served) in [
-            (1, Version(170_150), Version(170_150), true),
-            (10, Version(170_190), Version(170_180), false),
-        ] {
+        for (shape, first_spaced) in CUSTOM_TESTNET_SHAPES {
             let crate::seeder::CrawlerFloor {
                 network,
                 activation_target,
                 tip,
                 min_protocol_version,
                 ..
-            } = crate::seeder::crawler_floor(&load_custom_testnet("servable-floor", nu5_height)?)
-                .await;
+            } = crate::seeder::crawler_floor(&load_custom_testnet(
+                &format!("servable-floor-{shape}"),
+                first_spaced,
+            )?)
+            .await;
 
-            assert_eq!(network.magic().0, [0, 1, 0, 7], "NU5 at {nu5_height}");
-            assert!(!tip.is_activation_confirmed(), "NU5 at {nu5_height}");
+            assert_eq!(network.magic().0, [0, 1, 0, 7], "{shape}");
+            assert!(tip.is_activation_confirmed(), "{shape}");
             assert_eq!(
-                min_protocol_version, expected_floor,
-                "NU5 at {nu5_height}: the crawler starts at the custom network's floor"
+                min_protocol_version,
+                Version(170_190),
+                "{shape}: the crawler starts at the custom network's floor"
             );
 
             let mut book = AddressBook::new(
@@ -407,14 +450,18 @@ NU5 = {nu5_height}
                     false,
                 );
             }
-            let boundary_peer = peer([10, 0, 0, 4], network.default_port());
-            update_connected_peer_with_version(
-                &mut book,
-                boundary_peer,
-                PeerServices::NODE_NETWORK,
-                false,
-                boundary_version,
-            );
+            let outdated_peers =
+                [(4, Version(170_150)), (5, Version(170_180))].map(|(host, version)| {
+                    let addr = peer([10, 0, 0, host], network.default_port());
+                    update_connected_peer_with_version(
+                        &mut book,
+                        addr,
+                        PeerServices::NODE_NETWORK,
+                        false,
+                        version,
+                    );
+                    (addr, version)
+                });
 
             let peers = servable_peers(
                 &book,
@@ -427,56 +474,124 @@ NU5 = {nu5_height}
 
             assert_eq!(
                 peers.ipv4.len(),
-                if boundary_served { 4 } else { 3 },
-                "NU5 at {nu5_height}: floor {min_protocol_version:?} must admit current private peers"
+                3,
+                "{shape}: floor {min_protocol_version:?} must admit current private peers"
+            );
+            for (addr, version) in outdated_peers {
+                assert!(
+                    !peers.ipv4.contains(&addr),
+                    "{shape}: a peer at {version:?} is below the custom network's floor"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The crawler's floor on a custom Testnet is never below the network's own
+    /// floor, and is above it only before the network's first upgrade after
+    /// `BeforeOverwinter`.
+    ///
+    /// The crawler enforces the newest upgrade's floor from startup, which is
+    /// correct only while zebra-network gives every custom Testnet upgrade after
+    /// `BeforeOverwinter` the same floor. The checked heights cross the
+    /// activation of every compiled upgrade, so a dependency update that gives
+    /// any of them its own floor fails this test.
+    #[tokio::test]
+    async fn custom_testnet_crawler_floor_matches_the_network_floor_from_its_first_upgrade()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (shape, first_spaced) in CUSTOM_TESTNET_SHAPES {
+            let crate::seeder::CrawlerFloor {
+                network,
+                activation_target,
+                min_protocol_version,
+                ..
+            } = crate::seeder::crawler_floor(&load_custom_testnet(
+                &format!("first-upgrade-floor-{shape}"),
+                first_spaced,
+            )?)
+            .await;
+
+            let activated: Vec<NetworkUpgrade> = network.activation_list().into_values().collect();
+            let spaced: Vec<NetworkUpgrade> = NetworkUpgrade::iter()
+                .filter(|&upgrade| first_spaced.is_some_and(|first_spaced| upgrade >= first_spaced))
+                .collect();
+            assert!(
+                activated.ends_with(&spaced),
+                "{shape}: every upgrade from {first_spaced:?} on activates at its own height, but the network activates {activated:?}"
             );
             assert_eq!(
-                peers.ipv4.contains(&boundary_peer),
-                boundary_served,
-                "NU5 at {nu5_height}: a peer at {boundary_version:?} is servable only above the custom floor"
+                NetworkUpgrade::iter().last(),
+                Some(NetworkUpgrade::current(
+                    &network,
+                    activation_target.activation_height
+                )),
+                "{shape}: the target is the newest compiled upgrade"
+            );
+
+            let first_upgrade_height = NetworkUpgrade::Overwinter
+                .activation_height(&network)
+                .ok_or("every shape activates an upgrade after BeforeOverwinter")?;
+            assert_eq!(
+                Version::min_remote_for_height(&network, first_upgrade_height),
+                activation_target.required_version,
+                "{shape}: the network's floor reaches the target version at its first upgrade"
+            );
+
+            let network_floor = |height| Version::min_remote_for_height(&network, Height(height));
+            let heights = 0..=activation_target.confirmation_height.0;
+            let first_height_below_network_floor = heights
+                .clone()
+                .find(|&height| min_protocol_version < network_floor(height));
+            let above_network_floor: Vec<u32> = heights
+                .filter(|&height| min_protocol_version > network_floor(height))
+                .collect();
+            assert_eq!(
+                first_height_below_network_floor, None,
+                "{shape}: crawler floor {min_protocol_version:?}"
+            );
+            assert_eq!(
+                above_network_floor,
+                (0..first_upgrade_height.0).collect::<Vec<_>>(),
+                "{shape}: crawler floor {min_protocol_version:?}"
             );
         }
         Ok(())
     }
 
-    /// Before confirmation, the crawler's floor on a custom Testnet is above
-    /// the network's own floor only while the network is at its genesis block.
-    ///
-    /// The pre-activation tip can sit ahead of a new network's chain, but
-    /// zebra-network gives a custom Testnet the current protocol version as its
-    /// floor from block 1, so the crawler never asks more of a peer than the
-    /// network's own nodes do after genesis.
+    /// Only Mainnet and public Testnet observe activation and read a persisted
+    /// activation record.
     #[tokio::test]
-    async fn custom_testnet_crawler_floor_exceeds_the_network_floor_only_at_genesis()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use zebra_chain::block::Height;
+    async fn only_public_networks_observe_activation() -> Result<(), Box<dyn std::error::Error>> {
+        let cache_dir = CacheDir::custom_path(std::env::temp_dir().join(format!(
+            "zeeder-address-cache-activation-record-{}",
+            std::process::id()
+        )));
 
-        for (nu5_height, heights_above_network_floor) in [(1, vec![]), (10, vec![0])] {
-            let crate::seeder::CrawlerFloor {
+        let mut custom_config = load_custom_testnet("activation-record", None)?;
+        custom_config.cache_dir = cache_dir.clone();
+        let custom = crate::seeder::crawler_floor(&custom_config).await;
+        assert_eq!(custom.confirmation_path, None);
+        assert!(custom.tip.is_activation_confirmed());
+        assert_eq!(custom.min_protocol_version, Version(170_190));
+
+        for (network, record) in [
+            (Network::Mainnet, "network/mainnet.activation"),
+            (Network::new_default_testnet(), "network/testnet.activation"),
+        ] {
+            let public = crate::seeder::crawler_floor(&zebra_network::Config {
                 network,
-                activation_target,
-                tip,
-                min_protocol_version,
-                ..
-            } = crate::seeder::crawler_floor(&load_custom_testnet("genesis-floor", nu5_height)?)
-                .await;
-            assert!(!tip.is_activation_confirmed(), "NU5 at {nu5_height}");
-
-            assert_eq!(
-                Version::min_remote_for_height(&network, Height(1)),
-                activation_target.required_version,
-                "NU5 at {nu5_height}: the network's floor reaches the target version at block 1"
+                cache_dir: cache_dir.clone(),
+                ..zebra_network::Config::default()
+            })
+            .await;
+            assert!(
+                public
+                    .confirmation_path
+                    .is_some_and(|path| path.ends_with(record)),
+                "{record}"
             );
-
-            let above_network_floor: Vec<u32> = (0..=activation_target.confirmation_height.0)
-                .filter(|&height| {
-                    min_protocol_version > Version::min_remote_for_height(&network, Height(height))
-                })
-                .collect();
-            assert_eq!(
-                above_network_floor, heights_above_network_floor,
-                "NU5 at {nu5_height}: crawler floor {min_protocol_version:?}"
-            );
+            assert!(!public.tip.is_activation_confirmed(), "{record}");
+            assert_eq!(public.min_protocol_version, Version(170_160), "{record}");
         }
         Ok(())
     }
