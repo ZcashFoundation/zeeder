@@ -8,7 +8,6 @@ use zebra_chain::{chain_tip::ChainTip, parameters::Network};
 use zebra_network::{AddressBook, PeerSocketAddr, Version};
 
 use crate::{
-    config::ZcashNetwork,
     crawl::{
         chain_tip::SeederChainTip,
         servability::{UnservableReason, classify_peer},
@@ -50,14 +49,12 @@ impl ServablePeers {
 /// Spawns the background task that refreshes one network's served-address cache.
 pub(crate) fn spawn(
     address_book: Arc<std::sync::Mutex<AddressBook>>,
-    network: ZcashNetwork,
+    zcash_network: Network,
+    network_label: &'static str,
     tip: SeederChainTip,
     target_version: Version,
 ) -> watch::Receiver<ServablePeers> {
     let (servable_peers_sender, servable_peers_receiver) = watch::channel(ServablePeers::default());
-
-    let zcash_network = network.to_zebra();
-    let network_label = network.label();
 
     tokio::spawn(async move {
         let mut refresh_count = 0u64;
@@ -200,6 +197,7 @@ mod tests {
     use zebra_network::types::{MetaAddr, PeerServices};
 
     use super::*;
+    use crate::crawl::activation::ActivationTarget;
 
     const TEST_USER_AGENT: &str = "/zeeder-test/";
 
@@ -306,6 +304,74 @@ mod tests {
         );
         let served: Vec<IpAddr> = peers.ipv4.iter().map(|p| p.ip()).collect();
         assert_eq!(served, vec![IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))]);
+    }
+
+    /// Healthy private custom-Testnet peers are served before activation.
+    ///
+    /// A small network never reaches the activation observer's quorum of
+    /// network groups, so its floor stays at the pre-activation version.
+    #[test]
+    fn private_testnet_peers_are_servable_without_activation_confirmation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // NU5 at height 1 leaves the no-chain-tip fallback floor; at height 10
+        // the custom-network floor is already the current protocol version.
+        for nu5_height in [1, 10] {
+            let network = toml::from_str::<zebra_network::Config>(&format!(
+                r#"
+network = "Testnet"
+initial_testnet_peers = ["10.0.0.1:18233"]
+
+[testnet_parameters]
+network_name = "PrivateTestnet"
+network_magic = [0, 1, 0, 7]
+slow_start_interval = 0
+
+[testnet_parameters.activation_heights]
+BeforeOverwinter = 1
+Overwinter = 1
+Sapling = 1
+Blossom = 1
+Heartwood = 1
+Canopy = 1
+NU5 = {nu5_height}
+"#
+            ))?
+            .network;
+            let target = ActivationTarget::latest(&network);
+            let tip = SeederChainTip::new(target, false);
+            let floor = Version::min_remote_for_height(&network, tip.best_tip_height());
+
+            let mut book = AddressBook::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), network.default_port()),
+                &network,
+                100,
+                Span::none(),
+            );
+            for host in 1..=3 {
+                update_connected_peer(
+                    &mut book,
+                    peer([10, 0, 0, host], network.default_port()),
+                    PeerServices::NODE_NETWORK,
+                    false,
+                );
+            }
+
+            let peers = servable_peers(
+                &book,
+                &network,
+                floor,
+                target.required_version,
+                "testnet",
+                false,
+            );
+
+            assert_eq!(
+                peers.ipv4.len(),
+                3,
+                "NU5 at {nu5_height}: floor {floor:?} must admit current private peers"
+            );
+        }
+        Ok(())
     }
 
     #[test]

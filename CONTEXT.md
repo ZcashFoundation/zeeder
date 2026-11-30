@@ -10,7 +10,7 @@ Raw address-book membership is not enough. Gossiped, stale, inbound-provenance, 
 
 ## Zone
 
-A zone binds one Zcash network to its authoritative DNS identity: a `domain`, an out-of-zone `nameserver`, and a `ttl`. One process serves a set of zones, one per network, configured as a map keyed by network (`[zones.mainnet]`, `[zones.testnet]`). Each zone has its own crawler and its own servable-peer cache.
+A zone binds one Zcash network to its authoritative DNS identity: a `domain`, an out-of-zone `nameserver`, and a `ttl`. One process serves a set of zones, one per network, configured as a map keyed by network (`[zones.mainnet]`, `[zones.testnet]`). Each zone has its own crawler and its own servable-peer cache. The testnet zone crawls public Testnet unless it configures a custom Testnet (`testnet_parameters` and `initial_testnet_peers`); the zone derives its network once, and that network drives its handshake, peer cache, protocol floor, servability, and activation observer.
 
 A query is routed to the zone whose domain contains the query name. Within the matched zone, exact-name A and AAAA queries return servable peers when that address family has entries, or NODATA with SOA when it is empty; exact-name SOA and NS queries return synthesized zone metadata; unsupported exact-name queries and deeper in-zone names return NODATA with SOA. A name outside every zone returns REFUSED. Zone domains must be disjoint so routing is unambiguous.
 

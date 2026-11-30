@@ -97,7 +97,7 @@ async fn spawn_network_crawler(
     zone: &ZoneConfig,
     user_agent: String,
 ) -> Result<(SeedZone, impl Send + 'static)> {
-    let network_config = network.network_config();
+    let network_config = zone.network_config(network)?;
     let zcash_network = network_config.network.clone();
     let network_label = network.label();
     let activation_target = activation::ActivationTarget::latest(&zcash_network);
@@ -150,13 +150,15 @@ async fn spawn_network_crawler(
 
     let servable_peers = address_cache::spawn(
         address_book.clone(),
-        network,
+        zcash_network.clone(),
+        network_label,
         tip.clone(),
         activation_target.required_version,
     );
     let activation_observer = activation::spawn(
         address_book,
-        network,
+        zcash_network,
+        network_label,
         user_agent,
         tip,
         activation_target,

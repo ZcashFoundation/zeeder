@@ -5,7 +5,7 @@
 //! entry binds a network to its authoritative DNS identity; all zones share a
 //! single DNS listener, rate limiter, and metrics endpoint.
 
-use color_eyre::eyre::{Context, Result, ensure, eyre};
+use color_eyre::eyre::{Context, Result, bail, ensure, eyre};
 use config::{Config, Environment, File};
 use hickory_proto::rr::{LowerName, Name};
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,10 @@ pub(crate) enum ZcashNetwork {
 }
 
 impl ZcashNetwork {
-    /// Convert to the zebra-chain network this maps onto.
+    /// Convert to the public zebra-chain network this zone key names.
+    ///
+    /// A zone configured with custom Testnet parameters crawls a different
+    /// network; use [`ZoneConfig::network_config`] to derive it.
     pub(crate) fn to_zebra(self) -> Network {
         match self {
             Self::Mainnet => Network::Mainnet,
@@ -75,25 +78,6 @@ impl ZcashNetwork {
         match self {
             Self::Mainnet => "mainnet",
             Self::Testnet => "testnet",
-        }
-    }
-
-    /// Build the zebra-network configuration for this network's crawler.
-    ///
-    /// The P2P listener binds the network's default port (mainnet `8233`,
-    /// testnet `18233`), so two crawlers in one process never collide. The
-    /// peer cache file is network-keyed by zebra-network itself.
-    pub(crate) fn network_config(self) -> zebra_network::Config {
-        let network = self.to_zebra();
-        let listen_addr =
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), network.default_port());
-
-        zebra_network::Config {
-            network,
-            listen_addr,
-            external_addr: None,
-            max_connections_per_ip: 1,
-            ..zebra_network::Config::default()
         }
     }
 }
@@ -122,6 +106,17 @@ pub(crate) struct ZoneConfig {
     /// Lower values mean fresher data but more queries. Testnet typically uses
     /// a shorter TTL than mainnet because its peer set churns faster.
     pub(crate) ttl: u32,
+
+    /// Custom Testnet parameters in Zebra's `[network.testnet_parameters]`
+    /// format, parsed and validated by zebra-network. Testnet zone only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) testnet_parameters: Option<toml::Table>,
+
+    /// Initial peers of the custom Testnet, as `host:port`. Required with
+    /// `testnet_parameters` and rejected without it, so a custom Testnet never
+    /// falls back to the public Testnet seeders.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) initial_testnet_peers: Vec<String>,
 }
 
 impl Default for ZoneConfig {
@@ -131,6 +126,8 @@ impl Default for ZoneConfig {
             nameserver: String::new(),
             additional_nameservers: Vec::new(),
             ttl: 600,
+            testnet_parameters: None,
+            initial_testnet_peers: Vec::new(),
         }
     }
 }
@@ -157,6 +154,77 @@ impl ZoneConfig {
 
         Ok(LowerName::from(domain))
     }
+
+    /// Build the zebra-network configuration for this zone's crawler.
+    ///
+    /// Every network-specific consumer (handshake, peer cache, protocol floor,
+    /// servability, and activation observer) reads the network from the
+    /// returned config. The P2P listener binds the
+    /// network's default port (mainnet `8233`, testnet `18233`), so two
+    /// crawlers in one process never collide. zebra-network keys the peer
+    /// cache file by network name and, for a custom Testnet, by network magic.
+    pub(crate) fn network_config(&self, network: ZcashNetwork) -> Result<zebra_network::Config> {
+        let label = network.label();
+        let mut config = match (network, &self.testnet_parameters) {
+            (ZcashNetwork::Testnet, Some(parameters)) => {
+                custom_testnet_config(parameters, &self.initial_testnet_peers)?
+            }
+            (ZcashNetwork::Mainnet, Some(_)) => {
+                bail!("zones.mainnet.testnet_parameters is only supported on the testnet zone")
+            }
+            (_, None) => {
+                ensure!(
+                    self.initial_testnet_peers.is_empty(),
+                    "zones.{label}.initial_testnet_peers is only supported with zones.testnet.testnet_parameters"
+                );
+                zebra_network::Config {
+                    network: network.to_zebra(),
+                    ..zebra_network::Config::default()
+                }
+            }
+        };
+
+        config.listen_addr = SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            config.network.default_port(),
+        );
+        config.external_addr = None;
+        config.max_connections_per_ip = 1;
+
+        Ok(config)
+    }
+}
+
+/// Parse a custom Testnet with zebra-network's own `[network]` deserializer.
+fn custom_testnet_config(
+    parameters: &toml::Table,
+    initial_peers: &[String],
+) -> Result<zebra_network::Config> {
+    ensure!(
+        !initial_peers.is_empty(),
+        "zones.testnet.initial_testnet_peers must list at least one peer of the custom Testnet"
+    );
+
+    let config: zebra_network::Config = toml::Table::from_iter([
+        ("network".to_owned(), toml::Value::from("Testnet")),
+        (
+            "testnet_parameters".to_owned(),
+            toml::Value::Table(parameters.clone()),
+        ),
+        (
+            "initial_testnet_peers".to_owned(),
+            toml::Value::from(initial_peers.to_vec()),
+        ),
+    ])
+    .try_into()
+    .wrap_err("zones.testnet.testnet_parameters must be valid Zebra custom Testnet parameters")?;
+
+    ensure!(
+        !config.network.is_default_testnet(),
+        "zones.testnet.testnet_parameters describes public Testnet; remove it to crawl public Testnet"
+    );
+
+    Ok(config)
 }
 
 /// Shared DNS server configuration.
@@ -323,6 +391,7 @@ impl SeederConfig {
                 .list_separator(",")
                 .with_list_parse_key("zones.mainnet.additional_nameservers")
                 .with_list_parse_key("zones.testnet.additional_nameservers")
+                .with_list_parse_key("zones.testnet.initial_testnet_peers")
                 .try_parsing(true),
         );
 
@@ -341,6 +410,7 @@ impl SeederConfig {
         let mut zone_domains: Vec<(ZcashNetwork, LowerName)> = Vec::new();
         for (network, zone) in &self.zones {
             zone_domains.push((*network, zone.validated_domain(*network)?));
+            zone.network_config(*network)?;
         }
         ensure_zones_are_disjoint(&zone_domains)?;
 
@@ -415,27 +485,26 @@ ttl = 600
     }
 
     #[test]
-    fn test_network_config_ports_match_their_network() {
+    fn test_network_config_ports_match_their_network() -> TestResult {
+        let zone = ZoneConfig::default();
+        let mainnet = zone.network_config(ZcashNetwork::Mainnet)?;
+        let testnet = zone.network_config(ZcashNetwork::Testnet)?;
+
+        assert_eq!(mainnet.network, Network::Mainnet);
+        assert_eq!(testnet.network, Network::new_default_testnet());
+        assert_eq!(mainnet.listen_addr.port(), Network::Mainnet.default_port());
         assert_eq!(
-            ZcashNetwork::Mainnet.network_config().listen_addr.port(),
-            Network::Mainnet.default_port()
-        );
-        assert_eq!(
-            ZcashNetwork::Testnet.network_config().listen_addr.port(),
+            testnet.listen_addr.port(),
             Network::new_default_testnet().default_port()
         );
-        assert!(
-            ZcashNetwork::Mainnet
-                .network_config()
-                .external_addr
-                .is_none()
-        );
+        assert!(mainnet.external_addr.is_none());
+        assert_eq!(mainnet.max_connections_per_ip, 1);
         assert_eq!(
-            ZcashNetwork::Mainnet
-                .network_config()
-                .max_connections_per_ip,
-            1
+            testnet.initial_peer_hostnames(),
+            zebra_network::Config::default().initial_testnet_peers,
+            "public Testnet keeps zebra-network's default seeders"
         );
+        Ok(())
     }
 
     #[test]
@@ -463,6 +532,8 @@ ttl = 600
             "| `zones.<network>.nameserver` | `ZEEDER__ZONES__<NETWORK>__NAMESERVER` | (none) | Primary out-of-zone nameserver and SOA MNAME |",
             "| `zones.<network>.additional_nameservers` | `ZEEDER__ZONES__<NETWORK>__ADDITIONAL_NAMESERVERS` | `[]` | Comma-separated additional out-of-zone nameservers |",
             "| `zones.<network>.ttl` | `ZEEDER__ZONES__<NETWORK>__TTL` | `600` | DNS response TTL in seconds |",
+            "| `zones.testnet.testnet_parameters` | (config file only) | (public Testnet) | Custom Testnet parameters in Zebra's `[network.testnet_parameters]` format |",
+            "| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet; required with `testnet_parameters` |",
             "| `rate_limit.queries_per_second` | `ZEEDER__RATE_LIMIT__QUERIES_PER_SECOND` | `10` | Max queries/sec per IP; must be greater than 0 |",
             "| `rate_limit.burst_size` | `ZEEDER__RATE_LIMIT__BURST_SIZE` | `20` | Burst capacity; must be greater than 0 |",
             "| `metrics.endpoint_addr` | `ZEEDER__METRICS__ENDPOINT_ADDR` | (disabled) | Prometheus endpoint |",
@@ -504,7 +575,256 @@ ttl = 600
     /// Clears every `ZEEDER__*` key this test module sets, so ambient
     /// environment never leaks into a `load_with_env` call.
     fn no_env_overrides() -> Vec<(&'static str, Option<&'static str>)> {
-        env_example_overrides()
+        let mut overrides = env_example_overrides();
+        overrides.push(("ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS", None));
+        overrides
+    }
+
+    /// Load `body` as a config file with no ambient `ZEEDER__*` overrides
+    /// except `extra_env`.
+    fn load_toml(
+        name: &str,
+        body: &str,
+        extra_env: &[(&'static str, Option<&'static str>)],
+    ) -> TestResult<SeederConfig> {
+        let path = config_file_path(name)?;
+        fs::write(&path, body)?;
+        let mut env = no_env_overrides();
+        env.extend_from_slice(extra_env);
+        let config = temp_env::with_vars(env, || SeederConfig::load_with_env(Some(path.clone())));
+        fs::remove_file(&path)?;
+        config
+    }
+
+    const CUSTOM_TESTNET_ZONE: &str = r#"
+[zones.testnet]
+domain = "testnet.seeder.example.com"
+nameserver = "ns-testnet.seeder.example.com"
+"#;
+
+    const CUSTOM_TESTNET_PEERS: &str = r#"
+initial_testnet_peers = ["zebra-0.zebra:18233", "zebra-1.zebra:18233", "zebra-2.zebra:18233"]
+"#;
+
+    const CUSTOM_TESTNET_PARAMETERS: &str = r#"
+[zones.testnet.testnet_parameters]
+network_name = "PrivateTestnet"
+network_magic = [0, 1, 0, 7]
+slow_start_interval = 0
+
+[zones.testnet.testnet_parameters.activation_heights]
+BeforeOverwinter = 1
+Overwinter = 1
+Sapling = 1
+Blossom = 1
+Heartwood = 1
+Canopy = 1
+NU5 = 1
+"#;
+
+    fn assert_rejected(config: TestResult<SeederConfig>, expected: &str, reason: &str) {
+        let message = config.err().map(|error| format!("{error:#}"));
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains(expected)),
+            "{reason}; expected {expected:?} in {message:?}"
+        );
+    }
+
+    fn custom_testnet_toml() -> String {
+        format!("{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}{CUSTOM_TESTNET_PARAMETERS}")
+    }
+
+    #[test]
+    fn custom_testnet_reaches_the_crawler_config_and_cache_paths() -> TestResult {
+        let config = load_toml(
+            "custom-testnet",
+            &format!("{MAINNET_ZONE_TOML}{}", custom_testnet_toml()),
+            &[],
+        )?;
+        let public_testnet = Network::new_default_testnet();
+
+        let network_config =
+            config.zones[&ZcashNetwork::Testnet].network_config(ZcashNetwork::Testnet)?;
+        let network = &network_config.network;
+
+        assert_eq!(network.magic().0, [0, 1, 0, 7]);
+        assert_eq!(network.to_string(), "PrivateTestnet");
+        assert_eq!(
+            network_config.listen_addr.port(),
+            network.default_port(),
+            "the crawler listens on the custom network's default port"
+        );
+        assert_eq!(
+            network_config
+                .initial_peer_hostnames()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [
+                "zebra-0.zebra:18233",
+                "zebra-1.zebra:18233",
+                "zebra-2.zebra:18233"
+            ],
+            "the crawler dials only the configured peers"
+        );
+
+        let cache_dir = &network_config.cache_dir;
+        let peer_cache = cache_dir
+            .peer_cache_file_path(network)
+            .ok_or_else(|| eyre!("the default cache is enabled"))?;
+        assert!(peer_cache.ends_with("network/privatetestnet-00010007.peers"));
+        assert_ne!(
+            Some(peer_cache),
+            cache_dir.peer_cache_file_path(&public_testnet)
+        );
+        let confirmation = crate::crawl::activation::confirmation_path(cache_dir, network)
+            .ok_or_else(|| eyre!("the default cache is enabled"))?;
+        assert!(confirmation.ends_with("network/privatetestnet-00010007.activation"));
+
+        assert_eq!(
+            config.zones[&ZcashNetwork::Mainnet]
+                .network_config(ZcashNetwork::Mainnet)?
+                .network,
+            Network::Mainnet,
+            "another zone in the same file keeps its public network"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_testnet_peers_can_come_from_the_environment() -> TestResult {
+        let config = load_toml(
+            "custom-testnet-env-peers",
+            &format!("{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PARAMETERS}"),
+            &[(
+                "ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS",
+                Some("10.0.0.1:18233,10.0.0.2:18233"),
+            )],
+        )?;
+
+        assert_eq!(
+            config.zones[&ZcashNetwork::Testnet].initial_testnet_peers,
+            ["10.0.0.1:18233", "10.0.0.2:18233"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_testnet_config_round_trips_through_print_config() -> TestResult {
+        let config = load_toml("custom-testnet-print", &custom_testnet_toml(), &[])?;
+        let rendered = toml::to_string_pretty(&config)?;
+        let reloaded = load_toml("custom-testnet-reload", &rendered, &[])?;
+
+        assert_eq!(
+            reloaded.zones[&ZcashNetwork::Testnet]
+                .network_config(ZcashNetwork::Testnet)?
+                .network,
+            config.zones[&ZcashNetwork::Testnet]
+                .network_config(ZcashNetwork::Testnet)?
+                .network,
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_testnet_without_initial_peers_is_rejected() {
+        let config = load_toml(
+            "custom-testnet-no-peers",
+            &format!(
+                "{CUSTOM_TESTNET_ZONE}initial_testnet_peers = []\n{CUSTOM_TESTNET_PARAMETERS}"
+            ),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "initial_testnet_peers must list at least one peer",
+            "a custom Testnet must not fall back to the public Testnet seeders",
+        );
+    }
+
+    #[test]
+    fn initial_testnet_peers_without_custom_parameters_are_rejected() {
+        let config = load_toml(
+            "public-testnet-peers",
+            &format!("{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}"),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "initial_testnet_peers is only supported with zones.testnet.testnet_parameters",
+            "public Testnet keeps zebra-network's default seeders",
+        );
+    }
+
+    #[test]
+    fn custom_parameters_on_the_mainnet_zone_are_rejected() {
+        let config = load_toml(
+            "mainnet-custom-parameters",
+            &format!(
+                "{MAINNET_ZONE_TOML}{CUSTOM_TESTNET_PEERS}{}",
+                CUSTOM_TESTNET_PARAMETERS.replace("zones.testnet", "zones.mainnet")
+            ),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "zones.mainnet.testnet_parameters is only supported on the testnet zone",
+            "only the testnet zone accepts custom parameters",
+        );
+    }
+
+    #[test]
+    fn unknown_testnet_parameter_is_rejected() {
+        let config = load_toml(
+            "custom-testnet-unknown-field",
+            &format!(
+                "{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}{}",
+                CUSTOM_TESTNET_PARAMETERS.replace(
+                    "network_name =",
+                    "network_magik = [0, 1, 0, 8]\nnetwork_name ="
+                )
+            ),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "unknown field `network_magik`",
+            "zebra-network rejects unknown testnet parameters",
+        );
+    }
+
+    #[test]
+    fn testnet_parameters_matching_public_testnet_are_rejected() {
+        let config = load_toml(
+            "custom-testnet-public-parameters",
+            &format!(
+                "{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}[zones.testnet.testnet_parameters]\ncheckpoints = true\n"
+            ),
+            &[],
+        );
+
+        assert_rejected(
+            config,
+            "describes public Testnet",
+            "parameters that resolve to public Testnet would share its cache",
+        );
+    }
+
+    #[test]
+    fn config_path_env_var_is_not_a_config_key() -> TestResult {
+        let config = load_toml(
+            "config-path-env",
+            MAINNET_ZONE_TOML,
+            &[("ZEEDER_CONFIG", Some("/etc/zeeder/zeeder.toml"))],
+        )?;
+
+        assert_eq!(config.zones.len(), 1);
+        Ok(())
     }
 
     #[test]
@@ -576,6 +896,10 @@ ttl = 600
         assert!(
             rendered.contains("[zones.mainnet]"),
             "serialized config should render the network-keyed zone table"
+        );
+        assert!(
+            !rendered.contains("testnet_parameters") && !rendered.contains("initial_testnet_peers"),
+            "public zones render without custom Testnet fields"
         );
         Ok(())
     }
