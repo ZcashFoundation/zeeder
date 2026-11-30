@@ -900,6 +900,20 @@ mod tests {
     }
 
     #[test]
+    fn public_networks_keep_their_released_activation_record_names() {
+        let cache_dir = CacheDir::custom_path("/cache/zebra");
+
+        assert_eq!(
+            confirmation_path(&cache_dir, &Network::Mainnet),
+            Some(PathBuf::from("/cache/zebra/network/mainnet.activation")),
+        );
+        assert_eq!(
+            confirmation_path(&cache_dir, &Network::new_default_testnet()),
+            Some(PathBuf::from("/cache/zebra/network/testnet.activation")),
+        );
+    }
+
+    #[test]
     fn nu6_3_mainnet_confirmation_record_no_longer_matches() {
         let record = "activation_height=3428143\nconfirmation_height=3429143\nminimum_protocol_version=170160\n";
 
