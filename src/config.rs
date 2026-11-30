@@ -492,14 +492,19 @@ impl SeederConfig {
     }
 }
 
-/// Require a custom network zone to take its DNS identity and its network
-/// parameters from the same configuration layer.
+/// Require a custom network zone to take its network parameters, domain, and
+/// nameservers from a single configuration layer.
 ///
 /// A deployment that sets a zone's public domain through the environment must
 /// not combine it with custom parameters from a config file: the zone would
 /// publish a private network's peers, including private addresses, under that
 /// public name. Zeeder cannot tell a public domain from a private one, but it
 /// can refuse a zone assembled from layers written for different deployments.
+///
+/// Layers merge `testnet_parameters` key by key, so no other layer may add to
+/// or override individual parameters. A layer that set one parameter would
+/// keep another layer's network magic and could bring its own domain to that
+/// network.
 fn ensure_custom_network_keeps_its_identity(
     network: ZcashNetwork,
     layers: &[ConfigLayer<'_>],
@@ -510,6 +515,17 @@ fn ensure_custom_network_keeps_its_identity(
             .get::<config::Value>(&format!("zones.{label}.{field}"))
             .is_ok()
     };
+
+    let parameter_sources: Vec<&str> = layers
+        .iter()
+        .filter(|(_, layer)| sets(layer, "testnet_parameters"))
+        .map(|(source, _)| *source)
+        .collect();
+    ensure!(
+        parameter_sources.len() <= 1,
+        "the {} each set testnet_parameters for zones.{label}; a custom Testnet zone must take its testnet_parameters and its domain and nameservers from one source",
+        parameter_sources.join(" and the "),
+    );
 
     for (source, layer) in layers {
         let sets_parameters = sets(layer, "testnet_parameters");
@@ -687,7 +703,17 @@ ttl = 600
     /// environment never leaks into a `load_with_env` call.
     fn no_env_overrides() -> Vec<(&'static str, Option<&'static str>)> {
         let mut overrides = env_example_overrides();
-        overrides.push(("ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS", None));
+        overrides.extend([
+            ("ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS", None),
+            (
+                "ZEEDER__ZONES__TESTNET__TESTNET_PARAMETERS__SLOW_START_INTERVAL",
+                None,
+            ),
+            (
+                "ZEEDER__ZONES__TESTNET__TESTNET_PARAMETERS__NETWORK_NAME",
+                None,
+            ),
+        ]);
         overrides
     }
 
@@ -838,22 +864,25 @@ NU5 = 1
         Ok(())
     }
 
+    /// The environment the GCP fleet sets for its public Testnet zone.
+    const FLEET_TESTNET_IDENTITY: [(&str, Option<&str>); 4] = [
+        (
+            "ZEEDER__ZONES__TESTNET__DOMAIN",
+            Some("testnet.seeder.zfnd.org"),
+        ),
+        ("ZEEDER__ZONES__TESTNET__NAMESERVER", Some("ns1.zfnd.org")),
+        (
+            "ZEEDER__ZONES__TESTNET__ADDITIONAL_NAMESERVERS",
+            Some("ns2.zfnd.org,ns3.zfnd.org"),
+        ),
+        ("ZEEDER__ZONES__TESTNET__TTL", Some("300")),
+    ];
+
     /// The GCP fleet names its public zones through the environment. A custom
     /// Testnet file loaded into such a deployment must not inherit that name.
     #[test]
     fn custom_testnet_rejects_a_dns_identity_from_another_source() {
-        let fleet_identity = [
-            (
-                "ZEEDER__ZONES__TESTNET__DOMAIN",
-                Some("testnet.seeder.zfnd.org"),
-            ),
-            ("ZEEDER__ZONES__TESTNET__NAMESERVER", Some("ns1.zfnd.org")),
-            (
-                "ZEEDER__ZONES__TESTNET__ADDITIONAL_NAMESERVERS",
-                Some("ns2.zfnd.org,ns3.zfnd.org"),
-            ),
-            ("ZEEDER__ZONES__TESTNET__TTL", Some("300")),
-        ];
+        let fleet_identity = FLEET_TESTNET_IDENTITY;
 
         for (name, env) in [
             ("fleet", &fleet_identity[..]),
@@ -888,6 +917,61 @@ NU5 = 1
             "the config file sets testnet_parameters for zones.testnet but not the domain or nameservers",
             "a custom Testnet file without its own domain must not adopt the environment's",
         );
+    }
+
+    /// An environment parameter must not bring its own DNS names to a file's
+    /// custom Testnet.
+    ///
+    /// The environment merges into the file's `testnet_parameters` key by key,
+    /// so one environment parameter keeps the file's magic and activation
+    /// heights.
+    #[test]
+    fn custom_testnet_rejects_parameters_from_two_sources() {
+        let parameter = (
+            "ZEEDER__ZONES__TESTNET__TESTNET_PARAMETERS__SLOW_START_INTERVAL",
+            Some("0"),
+        );
+        let mut fleet = FLEET_TESTNET_IDENTITY.to_vec();
+        fleet.push((
+            "ZEEDER__ZONES__TESTNET__TESTNET_PARAMETERS__NETWORK_NAME",
+            Some("EnvTestnet"),
+        ));
+
+        for (name, env) in [
+            (
+                "domain",
+                vec![
+                    ("ZEEDER__ZONES__TESTNET__DOMAIN", Some("public.example")),
+                    parameter,
+                ],
+            ),
+            (
+                "nameserver",
+                vec![
+                    (
+                        "ZEEDER__ZONES__TESTNET__NAMESERVER",
+                        Some("ns.public.example"),
+                    ),
+                    parameter,
+                ],
+            ),
+            ("fleet", fleet),
+            ("parameter-only", vec![parameter]),
+        ] {
+            let config = load_toml(
+                &format!("custom-testnet-env-parameters-{name}"),
+                &format!("{MAINNET_ZONE_TOML}{}", custom_testnet_toml()),
+                &env,
+            );
+
+            assert_rejected(
+                config,
+                "the config file and the environment each set testnet_parameters for zones.testnet",
+                &format!(
+                    "an environment {name} override must not add to a custom Testnet file's parameters"
+                ),
+            );
+        }
     }
 
     #[test]

@@ -260,17 +260,16 @@ Zeeder applies these rules:
   Testnet never uses the public Testnet seeders.
 - `initial_testnet_peers` without `testnet_parameters` is rejected, so public
   Testnet always uses zebra-network's default seeders.
-- The zone's `testnet_parameters` and its `domain`, `nameserver`, and
-  `additional_nameservers` must come from the same source: all from the config
-  file, or all from the environment. See
+- The zone's `testnet_parameters` table and its `domain`, `nameserver`, and
+  `additional_nameservers` must all come from one source, and no other source
+  may set any `testnet_parameters` key. See
   [Publishing a custom Testnet](#publishing-a-custom-testnet).
 - Only the testnet zone accepts these fields.
 
-Set `testnet_parameters` and the zone's DNS names in the same config file.
-Environment variables can set individual parameters, but not names that need
-uppercase letters, such as the `NU5` activation height, because Zeeder
-lowercases environment keys. Environment variables can still override the
-zone's `ttl` and `initial_testnet_peers`.
+Set `testnet_parameters` entirely in the config file, together with the zone's
+DNS names. Environment variables cannot add to or override the file's
+parameters, domain, or nameservers. Of the zone's fields, only `ttl` and
+`initial_testnet_peers` can be overridden from the environment.
 
 The custom network keeps the `testnet` zone key, metric label, and P2P port
 `18233`. Its peer cache and activation record use zebra-network's network
@@ -302,7 +301,9 @@ would override the file's domain and publish the custom network under the
 public Testnet name. Zeeder refuses to start in that case: when a zone sets
 `testnet_parameters`, every source that sets the parameters must also set the
 zone's DNS names, and every source that sets the zone's DNS names must also set
-the parameters. Public Mainnet and public Testnet zones are not affected.
+the parameters. Only one source may set the parameters, so an override that adds
+a single parameter cannot bring a domain with it. Public Mainnet and public
+Testnet zones are not affected.
 
 This check does not cover a config file whose own `domain` is publicly
 delegated. Such a file publishes its custom network's peers, including private
