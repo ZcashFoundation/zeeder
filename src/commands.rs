@@ -18,7 +18,7 @@ const RUST_LOG_ENV: &str = "RUST_LOG";
 #[command(author, version = crate::build_info::cli_version(), about = "Zeeder, a Zcash DNS seeder", long_about = None)]
 pub(crate) struct SeederApp {
     /// Path to a TOML configuration file.
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, env = "ZEEDER_CONFIG")]
     pub(crate) config: Option<PathBuf>,
 
     /// The subcommand to run.
@@ -84,9 +84,9 @@ impl SeederApp {
             Commands::Start => {
                 let config =
                     SeederConfig::load_with_env(config).wrap_err("failed to load configuration")?;
-                info!("Starting zeeder with config: {config:?}");
+                info!("Starting zeeder with config: {:?}", config.settings);
 
-                if let Some(metrics_config) = &config.metrics {
+                if let Some(metrics_config) = &config.settings.metrics {
                     crate::metrics::init(metrics_config.endpoint_addr)?;
                 }
 
@@ -95,8 +95,8 @@ impl SeederApp {
             Commands::PrintConfig => {
                 let config =
                     SeederConfig::load_with_env(config).wrap_err("failed to load configuration")?;
-                let rendered =
-                    toml::to_string_pretty(&config).wrap_err("failed to render config as TOML")?;
+                let rendered = toml::to_string_pretty(&config.settings)
+                    .wrap_err("failed to render config as TOML")?;
                 let mut stdout = std::io::stdout().lock();
                 stdout
                     .write_all(rendered.as_bytes())
@@ -203,8 +203,22 @@ mod tests {
     }
 
     #[test]
+    fn config_path_can_come_from_the_environment() -> TestResult {
+        let app = temp_env::with_var("ZEEDER_CONFIG", Some("/etc/zeeder/zeeder.toml"), || {
+            SeederApp::try_parse_from(["zeeder", "start"])
+        })?;
+        assert_eq!(
+            app.config.as_deref().and_then(std::path::Path::to_str),
+            Some("/etc/zeeder/zeeder.toml")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parses_start_subcommand() -> TestResult {
-        let app = SeederApp::try_parse_from(["zeeder", "start"])?;
+        let app = temp_env::with_var("ZEEDER_CONFIG", None::<&str>, || {
+            SeederApp::try_parse_from(["zeeder", "start"])
+        })?;
         assert!(matches!(app.command, Commands::Start));
         assert!(app.config.is_none());
         Ok(())

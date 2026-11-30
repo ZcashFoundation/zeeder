@@ -31,7 +31,13 @@ every zone. The shared per-IP rate limiter runs before routing, so its silent
 drop and amplification defense are unchanged. One `metrics` endpoint and one
 health endpoint serve the whole process.
 
-The supported network set is closed to mainnet and testnet. Per-network metrics
+The zone keys are closed to mainnet and testnet. The testnet zone crawls public
+Testnet by default, or a custom Testnet when it sets `testnet_parameters` and a
+non-empty `initial_testnet_peers` list. zebra-network parses those parameters
+with the same deserializer `zebrad` uses for `[network.testnet_parameters]`, so
+Zeeder does not maintain its own schema for them. The zone derives its network
+once, and the handshake, peer cache, protocol floor, servability check, and
+activation observer all use that network. Per-network metrics
 (`zeeder_peers_servable`, `zeeder_peers_unservable`, `zeeder_peers_known`,
 `zeeder_min_protocol_version`) carry a `network` label.
 
@@ -40,7 +46,8 @@ The supported network set is closed to mainnet and testnet. Per-network metrics
 - This restores deployment parity with the CoreDNS seeder: one process, one IP,
   every network, which is the migration path operators expect.
 - A network-keyed map makes per-network uniqueness structural and keeps every
-  field overridable by environment variable (`ZEEDER__ZONES__MAINNET__DOMAIN`),
+  public zone field overridable by environment variable
+  (`ZEEDER__ZONES__MAINNET__DOMAIN`),
   so the env-driven Docker workflow still configures multiple zones. Additional
   nameservers use a comma-separated environment value. The config crate cannot
   populate an array of tables from environment variables, so an array shape
@@ -57,6 +64,23 @@ The supported network set is closed to mainnet and testnet. Per-network metrics
   default ports.
 
 ## Consequences
+
+- A private test network can be crawled and served deterministically by pointing
+  the testnet zone at its parameters and peers. Its peer cache and activation
+  record are keyed by network name and magic, and it never dials the public
+  Testnet seeders. Its magic must differ from public Testnet's, so it cannot
+  complete handshakes with public Testnet peers. It keeps the `testnet` metric
+  label and P2P port `18233`.
+- Custom Testnet parameters need a config file in practice: the environment
+  source lowercases keys, and Zebra's activation-height names are
+  case-sensitive. The config file path can be set with `ZEEDER_CONFIG` for
+  environment-only deployments.
+- A custom Testnet zone must take its parameters and its DNS names from a
+  single source, which no other source may extend. This stops environment
+  variables written for a public deployment from publishing a custom network's
+  peers, including private addresses, under a public domain, even when they add
+  a parameter of their own. Zeeder cannot judge whether a domain written in the
+  custom Testnet file itself is public.
 
 - A single deployment serves both networks on one public IP and port 53.
 - Each zone serves a consistent NS RRset from every deployment. Its primary
@@ -77,6 +101,16 @@ The supported network set is closed to mainnet and testnet. Per-network metrics
   Splitting the remaining counters would require a per-instance recorder layer
   and is out of scope.
 
+## Revision History
+
+- 2026-11-30: The testnet zone can crawl a custom Testnet. Zeeder passes
+  `testnet_parameters` and `initial_testnet_peers` through to zebra-network's
+  own config parsing instead of defining a typed copy. A custom Testnet must use
+  a network magic distinct from public Testnet's, list at least one `host:port`
+  initial peer, and take its parameters and DNS names from a single
+  configuration source, which no other source may extend. Validation derives
+  each zone's crawler configuration once, and startup uses that value.
+
 ## Alternatives Considered
 
 - One process per network (the interim design): rejected because it breaks
@@ -88,3 +122,8 @@ The supported network set is closed to mainnet and testnet. Per-network metrics
 - Hickory `Catalog` and `ZoneHandler`: rejected because their record-store data
   model does not fit a synthetic seeder and leaves no place for the silent
   rate-limit drop.
+- A third zone key for custom networks: rejected because a custom Testnet uses
+  Testnet's P2P port, so it cannot run beside public Testnet in one process.
+- Embedding a whole zebra-network `[network]` table per zone: rejected because it
+  would expose listener, connection, and cache settings that Zeeder fixes per
+  network.

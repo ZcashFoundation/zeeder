@@ -37,7 +37,6 @@ use zebra_network::{
 };
 
 use crate::{
-    config::ZcashNetwork,
     crawl::{chain_tip::SeederChainTip, servability::classify_peer},
     metrics::{
         ACTIVATION_CONFIRMED, ACTIVATION_PROBES_TOTAL, ACTIVATION_QUALIFYING_SWEEPS,
@@ -124,7 +123,7 @@ pub(crate) fn confirmation_path(cache_dir: &CacheDir, network: &Network) -> Opti
     cache_dir.cache_dir().map(|cache_dir| {
         cache_dir
             .join("network")
-            .join(format!("{}.activation", network.lowercase_name()))
+            .join(format!("{}.activation", network.directory_name()))
     })
 }
 
@@ -193,14 +192,14 @@ pub(crate) async fn attest_confirmation(
 /// Spawn the independent activation observer for one network.
 pub(crate) fn spawn(
     address_book: Arc<Mutex<AddressBook>>,
-    network: ZcashNetwork,
+    zcash_network: Network,
+    network_label: &'static str,
     user_agent: String,
     tip: SeederChainTip,
     target: ActivationTarget,
     confirmation_path: Option<PathBuf>,
 ) -> ActivationObserver {
     ActivationObserver(tokio::spawn(async move {
-        let network_label = network.label();
         publish_observation_metrics(network_label, SweepEvidence::default(), 0);
 
         let already_confirmed = tip.is_activation_confirmed();
@@ -220,7 +219,6 @@ pub(crate) fn spawn(
             .increment(0);
         }
 
-        let zcash_network = network.to_zebra();
         let mut interval =
             tokio::time::interval(sweep_interval(&zcash_network, target.activation_height));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -659,6 +657,29 @@ mod tests {
 
         for _ in 0..10 {
             assert!(!gate.observe(small_quorum));
+        }
+    }
+
+    #[test]
+    fn three_private_peers_never_confirm_activation() {
+        let candidates = (1..=3)
+            .map(|host| {
+                PeerSocketAddr::from(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+                    18233,
+                ))
+            })
+            .collect();
+        let sampled = sample_network_group_candidates(candidates);
+        let all_ready = SweepEvidence {
+            total_groups: sampled.len(),
+            ready_groups: sampled.len(),
+        };
+        let mut gate = ActivationGate::default();
+
+        assert_eq!(sampled.len(), 1, "one IPv4 /16 is one network group");
+        for _ in 0..10 {
+            assert!(!gate.observe(all_ready));
         }
     }
 

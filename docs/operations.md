@@ -29,6 +29,8 @@ conflict.
 
 Mainnet and testnet are the two networks that can share a process. Regtest uses
 the same P2P port as testnet, so it cannot run alongside testnet in one process.
+The testnet zone can crawl a [custom Testnet](#custom-testnet) instead of public
+Testnet.
 
 ### Public Addressing
 
@@ -76,7 +78,7 @@ publish the same three-record NS RRset shown in the delegation.
 Configuration is loaded in priority order:
 
 1. Environment variables (`ZEEDER__*`)
-2. TOML config file
+2. TOML config file, from `--config` or the `ZEEDER_CONFIG` environment variable
 3. Hardcoded defaults
 
 The highest-priority source wins. Zeeder rejects unknown config fields, so a
@@ -168,6 +170,10 @@ Run with:
 zeeder start --config /etc/zeeder/zeeder.toml
 ```
 
+When you can set environment variables but not command arguments, such as in a
+container platform, set `ZEEDER_CONFIG=/etc/zeeder/zeeder.toml` instead.
+`ZEEDER_CONFIG` has a single underscore, so it is not a `ZEEDER__*` config key.
+
 ### Configuration Reference
 
 `<network>` is the lowercase network name (`mainnet` or `testnet`). Repeat the
@@ -180,6 +186,8 @@ zeeder start --config /etc/zeeder/zeeder.toml
 | `zones.<network>.nameserver` | `ZEEDER__ZONES__<NETWORK>__NAMESERVER` | (none) | Primary out-of-zone nameserver and SOA MNAME |
 | `zones.<network>.additional_nameservers` | `ZEEDER__ZONES__<NETWORK>__ADDITIONAL_NAMESERVERS` | `[]` | Comma-separated additional out-of-zone nameservers |
 | `zones.<network>.ttl` | `ZEEDER__ZONES__<NETWORK>__TTL` | `600` | DNS response TTL in seconds |
+| `zones.testnet.testnet_parameters` | (config file only) | (public Testnet) | Custom Testnet parameters in Zebra's `[network.testnet_parameters]` format |
+| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet; required with `testnet_parameters` |
 | `rate_limit.queries_per_second` | `ZEEDER__RATE_LIMIT__QUERIES_PER_SECOND` | `10` | Max queries/sec per IP; must be greater than 0 |
 | `rate_limit.burst_size` | `ZEEDER__RATE_LIMIT__BURST_SIZE` | `20` | Burst capacity; must be greater than 0 |
 | `metrics.endpoint_addr` | `ZEEDER__METRICS__ENDPOINT_ADDR` | (disabled) | Prometheus endpoint |
@@ -205,6 +213,105 @@ the primary nameserver as the SOA MNAME.
 Zone domains must not overlap. Zeeder rejects a configuration where one zone's
 domain is equal to or nested inside another, so every query routes to exactly one
 zone.
+
+### Custom Testnet
+
+The testnet zone can crawl a custom Testnet, such as a private test network, in
+place of public Testnet. Copy the network's `[network.testnet_parameters]` table
+from the Zebra nodes' configuration into the zone, and list the network's peers:
+
+```toml
+[zones.testnet]
+domain = "testnet.seeder.example.com"
+nameserver = "ns-testnet.seeder.example.com"
+initial_testnet_peers = [
+    "zebra-0.zebra.example.internal:18233",
+    "zebra-1.zebra.example.internal:18233",
+    "zebra-2.zebra.example.internal:18233",
+]
+
+[zones.testnet.testnet_parameters]
+network_name = "PrivateTestnet"
+network_magic = [0, 1, 0, 7]
+slow_start_interval = 0
+
+[zones.testnet.testnet_parameters.activation_heights]
+BeforeOverwinter = 1
+Overwinter = 1
+Sapling = 1
+Blossom = 1
+Heartwood = 1
+Canopy = 1
+NU5 = 1
+```
+
+zebra-network parses and validates `testnet_parameters` exactly as `zebrad`
+does, so the accepted fields and their rules are those of the Zebra release
+Zeeder is built with. Use the same parameters as the network's Zebra nodes.
+
+Zeeder applies these rules:
+
+- `network_magic` must differ from public Testnet's. Zebra already reserves
+  Mainnet's magic, but it accepts public Testnet's magic for a renamed network
+  whose consensus parameters match public Testnet. With that magic, the crawler
+  could complete handshakes with public Testnet peers and serve them.
+- `initial_testnet_peers` must list at least one peer, and each entry must be
+  `host:port`, with IPv6 addresses in brackets (`[fd00::1]:18233`). A custom
+  Testnet never uses the public Testnet seeders.
+- `initial_testnet_peers` without `testnet_parameters` is rejected, so public
+  Testnet always uses zebra-network's default seeders.
+- The zone's `testnet_parameters` table and its `domain`, `nameserver`, and
+  `additional_nameservers` must all come from one source, and no other source
+  may set any `testnet_parameters` key. See
+  [Publishing a custom Testnet](#publishing-a-custom-testnet).
+- Only the testnet zone accepts these fields.
+
+Set `testnet_parameters` entirely in the config file, together with the zone's
+DNS names. Environment variables cannot add to or override the file's
+parameters, domain, or nameservers. Of the zone's fields, only `ttl` and
+`initial_testnet_peers` can be overridden from the environment.
+
+The custom network keeps the `testnet` zone key, metric label, and P2P port
+`18233`. Its peer cache and activation record use zebra-network's network
+directory name, which includes the network magic (for example
+`privatetestnet-00010007.peers`), so they never collide with public Testnet's
+files.
+
+Zeeder serves custom Testnet peers that satisfy the ordinary
+[servability](../CONTEXT.md#servable) rules, including the network default port
+`18233`. Private addresses are routable for this purpose. A small network never
+reaches the activation observer's quorum of 12 network groups, so its protocol
+floor stays below the newest configured activation, at the floor zebra-network
+already enforces during the handshake. A completed handshake therefore passes
+the version check. The other servability rules still apply, so a peer on
+another port, an inbound-only peer, a stale peer, or a banned peer is not
+served. Zebra nodes from the same release negotiate the current protocol
+version. Before the chain's first block the seeder may already require the
+current protocol version, so peers running an older release are not served at
+genesis. From block 1 the network's own nodes apply the same floor.
+`attest-activation` attests public network targets only.
+
+#### Publishing a custom Testnet
+
+A custom Testnet zone serves the custom network's peers, including private
+addresses, under its own `domain`. Zeeder cannot tell whether a domain is
+publicly delegated, so it relies on the configuration source instead.
+
+Public deployments, such as the [GCP fleet](#gcp-fleet), set each zone's
+domain and nameservers through `ZEEDER__ZONES__*` environment variables. If a
+custom Testnet config file were loaded into such a deployment, the environment
+would override the file's domain and publish the custom network under the
+public Testnet name. Zeeder refuses to start in that case: when a zone sets
+`testnet_parameters`, every source that sets the parameters must also set the
+zone's DNS names, and every source that sets the zone's DNS names must also set
+the parameters. Only one source may set the parameters, so an override that adds
+a single parameter cannot bring a domain with it. Public Mainnet and public
+Testnet zones are not affected.
+
+This check does not cover a config file whose own `domain` is publicly
+delegated. Such a file publishes its custom network's peers, including private
+addresses, under that domain. Review the `domain` and nameservers of every custom
+Testnet config file, and keep custom Testnet files out of public deployments.
 
 ## Docker Deployment
 
@@ -384,7 +491,8 @@ sudo systemctl status zeeder
 
 One unit serves every configured network. The crawlers write per-network peer
 caches under `XDG_CACHE_HOME/zebra/network/` (for example `mainnet.peers` and
-`testnet.peers`), so they share the cache directory without colliding.
+`testnet.peers`, or `privatetestnet-00010007.peers` for a custom Testnet), so
+they share the cache directory without colliding.
 
 ## GCP Fleet
 
@@ -915,7 +1023,7 @@ observed activation, verification, and recovery.
 - Docker sets `XDG_CACHE_HOME=/cache`, so the caches live under
   `/cache/zebra/network/`.
 - The same directory stores `mainnet.activation` and `testnet.activation`
-  confirmation records. Persist it so a confirmed floor remains monotonic
+  confirmation records (`<name>-<magic>.activation` for a custom Testnet). Persist it so a confirmed floor remains monotonic
   across restarts and fleet rolls.
 - Deleting the cache is safe, but Zeeder returns to the previous floor and
   observes the compiled activation again before recreating its confirmation.
