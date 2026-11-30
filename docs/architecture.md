@@ -39,7 +39,7 @@ graph TD
 1. Load configuration (defaults, optional TOML file, then environment overrides); fail if no zone is configured
 2. Initialize metrics endpoint (if enabled)
 3. Bind the shared DNS UDP and TCP sockets, failing before P2P startup if the configured address is unavailable
-4. For each configured network: load an exact persisted activation record if one exists, start the chain tip at either the previous or confirmed floor, initialize zebra-network, and spawn the address-cache updater and activation observer
+4. For each configured network: load an exact persisted activation record if one exists, start the chain tip at either the previous or confirmed floor (always the confirmed floor for a custom Testnet), initialize zebra-network, and spawn the address-cache updater and activation observer
 5. Create the shared rate limiter (if enabled)
 6. Start the health endpoint (if enabled), reporting per-zone readiness
 7. Register the pre-bound sockets and start the DNS server with the routed zone set

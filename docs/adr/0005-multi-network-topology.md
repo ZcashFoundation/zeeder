@@ -36,10 +36,10 @@ Testnet by default, or a custom Testnet when it sets `testnet_parameters` and a
 non-empty `initial_testnet_peers` list. zebra-network parses those parameters
 with the same deserializer `zebrad` uses for `[network.testnet_parameters]`, so
 Zeeder does not maintain its own schema for them. The zone derives its network
-once, and the handshake, peer cache, protocol floor, servability check, and
-activation observer all use that network. Per-network metrics
-(`zeeder_peers_servable`, `zeeder_peers_unservable`, `zeeder_peers_known`,
-`zeeder_min_protocol_version`) carry a `network` label.
+once, and the handshake, peer cache, protocol floor, and servability check all
+use that network, as does the activation observer on a public network.
+Per-network metrics (`zeeder_peers_servable`, `zeeder_peers_unservable`,
+`zeeder_peers_known`, `zeeder_min_protocol_version`) carry a `network` label.
 
 ## Rationale
 
@@ -66,11 +66,11 @@ activation observer all use that network. Per-network metrics
 ## Consequences
 
 - A private test network can be crawled and served deterministically by pointing
-  the testnet zone at its parameters and peers. Its peer cache and activation
-  record are keyed by network name and magic, and it never dials the public
-  Testnet seeders. Its magic must differ from public Testnet's, so it cannot
-  complete handshakes with public Testnet peers. It keeps the `testnet` metric
-  label and P2P port `18233`.
+  the testnet zone at its parameters and peers. Its peer cache is keyed by
+  network name and magic, and it never dials the public Testnet seeders. Its
+  magic must differ from public Testnet's, so it cannot complete handshakes with
+  public Testnet peers. It keeps the `testnet` metric label and P2P port
+  `18233`.
 - Custom Testnet parameters need a config file in practice: the environment
   source lowercases keys, and Zebra's activation-height names are
   case-sensitive. The config file path can be set with `ZEEDER_CONFIG` for

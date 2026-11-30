@@ -201,13 +201,17 @@ pub(crate) struct CrawlerFloor {
 pub(crate) async fn crawler_floor(network_config: &zebra_network::Config) -> CrawlerFloor {
     let network = network_config.network.clone();
     let activation_target = ActivationTarget::latest(&network);
-    let confirmation_path = activation::confirmation_path(&network_config.cache_dir, &network);
-    let activation_confirmed =
-        activation::load_confirmation(confirmation_path.as_deref(), activation_target).await;
+    let observed = activation::observes_activation(&network);
+    let confirmation_path = observed
+        .then(|| activation::confirmation_path(&network_config.cache_dir, &network))
+        .flatten();
+    let activation_confirmed = !observed
+        || activation::load_confirmation(confirmation_path.as_deref(), activation_target).await;
 
     // Keep the previous upgrade's floor until independent observations confirm
     // that the compiled activation is safely buried, or load that exact
-    // confirmation from the local cache after a restart.
+    // confirmation from the local cache after a restart. A custom Testnet
+    // starts at the target's floor.
     let tip = SeederChainTip::new(activation_target, activation_confirmed);
     let min_protocol_version = Version::min_remote_for_height(&network, tip.best_tip_height());
 
