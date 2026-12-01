@@ -22,10 +22,10 @@ network to its authoritative DNS identity:
 | Testnet | `testnet.seeder.example.com` | `ns-testnet.seeder.example.com` | `18233` |
 
 The process runs an independent crawler for each network. Each crawler keeps its
-own peer cache, its own address book, and its own protocol-version floor, so a
-mainnet connectivity problem does not change which testnet peers are served. The
-two crawlers bind different P2P ports (`8233` and `18233`), so they never
-conflict.
+own address book, its own protocol-version floor, and, on a public network, its
+own peer cache, so a mainnet connectivity problem does not change which testnet
+peers are served. The two crawlers bind different P2P ports (`8233` and
+`18233`), so they never conflict.
 
 Mainnet and testnet are the two networks that can share a process. Regtest uses
 the same P2P port as testnet, so it cannot run alongside testnet in one process.
@@ -187,7 +187,7 @@ container platform, set `ZEEDER_CONFIG=/etc/zeeder/zeeder.toml` instead.
 | `zones.<network>.additional_nameservers` | `ZEEDER__ZONES__<NETWORK>__ADDITIONAL_NAMESERVERS` | `[]` | Comma-separated additional out-of-zone nameservers |
 | `zones.<network>.ttl` | `ZEEDER__ZONES__<NETWORK>__TTL` | `600` | DNS response TTL in seconds |
 | `zones.testnet.testnet_parameters` | (config file only) | (public Testnet) | Custom Testnet parameters in Zebra's `[network.testnet_parameters]` format |
-| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet; required with `testnet_parameters` |
+| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet, resolved again every 30 seconds; required with `testnet_parameters` |
 | `rate_limit.queries_per_second` | `ZEEDER__RATE_LIMIT__QUERIES_PER_SECOND` | `10` | Max queries/sec per IP; must be greater than 0 |
 | `rate_limit.burst_size` | `ZEEDER__RATE_LIMIT__BURST_SIZE` | `20` | Burst capacity; must be greater than 0 |
 | `metrics.endpoint_addr` | `ZEEDER__METRICS__ENDPOINT_ADDR` | (disabled) | Prometheus endpoint |
@@ -272,9 +272,51 @@ parameters, domain, or nameservers. Of the zone's fields, only `ttl` and
 `initial_testnet_peers` can be overridden from the environment.
 
 The custom network keeps the `testnet` zone key, metric label, and P2P port
-`18233`. Its peer cache uses zebra-network's network directory name, which
-includes the network magic (for example `privatetestnet-00010007.peers`), so it
-never collides with public Testnet's file.
+`18233`. It has no peer cache: Zeeder does not read or write a `.peers` file for
+it, and ignores one an earlier release left behind.
+
+Zeeder resolves every `initial_testnet_peers` entry with the operating system
+resolver right after startup, then again every 30 seconds while it runs. Every
+address a name resolves to becomes a crawler candidate, so the network's nodes
+and Zeeder can start in any order, and a node replaced under the same name is
+found again without a restart, except for the case described after this list:
+
+- A name that does not resolve yet is looked up again every 30 seconds.
+- zebra-network dials a new address at its next crawl, which runs about every
+  61 seconds.
+- An address that refuses the connection, for example because its node is not
+  listening yet, is dialed again every two to three minutes. zebra-network
+  retries an address for three days after it last answered or, if it never
+  answered, after Zeeder first resolved it.
+- An address is no longer served at most about two minutes after its node stops
+  responding. Zeeder never drops an address because its name stopped resolving
+  to it; zebra-network's liveness rules decide that.
+
+After those three days, zebra-network never dials the address again while
+Zeeder runs, and zebra-network offers Zeeder no way to reset that. This holds
+even when a name resolves to the address again, for example when a node that
+was stopped for more than three days comes back on the same address, or when a
+replacement node gets the address of a node that stopped answering more than
+three days earlier. When a configured name resolves to such an address, Zeeder
+logs this warning with `network` and `addr` fields. Restart Zeeder to dial the
+address again:
+
+```text
+custom Testnet peer address is no longer dialed, restart Zeeder to dial it again
+```
+
+Startup does not wait for the names to resolve, so every zone starts answering
+DNS at once, and the first servable custom Testnet peer usually appears within
+about a minute. Zeeder logs each change in what a name resolves to, with
+`network` and `peer` fields.
+
+zebra-network logs this warning once at startup, because the peers reach it
+through Zeeder instead of its own configuration. It is expected for a custom
+Testnet zone:
+
+```text
+no initial peers in the network config
+```
 
 Zeeder serves custom Testnet peers that satisfy the ordinary
 [servability](../CONTEXT.md#servable) rules, including the network default port
@@ -500,8 +542,8 @@ sudo systemctl status zeeder
 
 One unit serves every configured network. The crawlers write per-network peer
 caches under `XDG_CACHE_HOME/zebra/network/` (for example `mainnet.peers` and
-`testnet.peers`, or `privatetestnet-00010007.peers` for a custom Testnet), so
-they share the cache directory without colliding.
+`testnet.peers`), so they share the cache directory without colliding. A custom
+Testnet has no peer cache.
 
 ## GCP Fleet
 
@@ -910,6 +952,11 @@ curl -s http://localhost:9999/metrics | grep 'zeeder_peers_unservable'
 Common causes are peers on the wrong port, peers that have not handshaked
 recently, peers that do not advertise `NODE_NETWORK`, and environments with no
 outbound P2P access for that network's port.
+
+For a custom Testnet zone, also search the logs for
+`custom Testnet peer does not resolve`, which names each configured peer that
+Zeeder cannot resolve, and for `custom Testnet peer address is no longer dialed`,
+which names each resolved address that only a restart makes Zeeder dial again.
 
 ### DNS Does Not Respond
 

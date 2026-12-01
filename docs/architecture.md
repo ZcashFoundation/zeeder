@@ -30,6 +30,7 @@ graph TD
 - **Servable Peer Cache**: Lock-free cache of servable peers, updated every 5 seconds
 - **Address Book**: Thread-safe peer storage managed by zebra-network
 - **Activation Observer**: Diverse, sustained peer-height observation that advances each network's protocol floor
+- **Initial Peer Resolver**: Resolves a custom Testnet's configured peers every 30 seconds and adds their addresses to its address book
 - **Metrics**: Prometheus metrics via metrics-exporter-prometheus
 
 ## Data Flow
@@ -39,7 +40,7 @@ graph TD
 1. Load configuration (defaults, optional TOML file, then environment overrides); fail if no zone is configured
 2. Initialize metrics endpoint (if enabled)
 3. Bind the shared DNS UDP and TCP sockets, failing before P2P startup if the configured address is unavailable
-4. For each configured network: load an exact persisted activation record if one exists, start the chain tip at either the previous or confirmed floor (always the confirmed floor for a custom Testnet), initialize zebra-network, and spawn the address-cache updater and activation observer
+4. For each configured network: load an exact persisted activation record if one exists, start the chain tip at either the previous or confirmed floor (always the confirmed floor for a custom Testnet), initialize zebra-network, and spawn the address-cache updater and activation observer, plus the initial peer resolver for a custom Testnet
 5. Create the shared rate limiter (if enabled)
 6. Start the health endpoint (if enabled), reporting per-zone readiness
 7. Register the pre-bound sockets and start the DNS server with the routed zone set
@@ -125,6 +126,12 @@ The activation observer separates a compiled upgrade target from proof that the 
 
 After the final qualifying sweep, the observer persists the exact decision and advances `SeederChainTip`. zebra-network's `MinimumPeerVersion` reads `best_tip_height()` while handshaking and polling its peer set, and the 5-second servable-peer refresh independently applies the same new minimum to cached handshakes. [ADR 0007](adr/0007-observed-network-upgrade-activation.md) defines the trust model, thresholds, and failure behavior.
 
+### Custom Testnet Peer Resolution
+
+zebra-network resolves its initial peers once, at startup, and dials each initial or cached peer once. It never retries one whose first connection failed. A custom Testnet has no public seeders to recover from that, so its crawler gets no initial peers and no peer cache. Instead, the initial peer resolver looks up every `initial_testnet_peers` entry right after `zebra_network::init` returns and then every 30 seconds. It adds each address to the address book as a gossiped full-node candidate, last seen when it was first resolved. zebra-network then dials, retries, and expires those addresses by its usual rules, and the servable-peer cache serves them only after a successful handshake.
+
+The resolver cannot revive an address that zebra-network has stopped retrying. That happens three days after the address was last seen, if its last dial failed. zebra-network ignores a gossiped change for an address it has already dialed and offers no way to reset one, so only a restart dials such an address again. The resolver logs a warning for each one a configured name resolves to.
+
 ### Crawler Status and Metrics
 
 ```mermaid
@@ -162,6 +169,7 @@ sequenceDiagram
 - Initialize one independent crawler per configured network, each with a dummy inbound service (reject all)
 - Pass each crawler an observed `SeederChainTip`, so on Mainnet and public Testnet the handshake stays at the previous floor until the activation observer confirms the compiled target; a custom Testnet's tip starts at that target
 - Read each network's Address Book for its servable peers
+- On a custom Testnet, add the addresses of the configured peer names to the Address Book as gossiped candidates, instead of passing the names to zebra-network
 - Probe 1 recently live peer per network group only while a compiled activation remains unconfirmed
 - Hold one peer-set handle per network for the process lifetime (dropping it stops that network's crawl)
 - Never send blockchain data (we're not a full node)
@@ -237,7 +245,7 @@ sequenceDiagram
 
 **Mutex Strategy:**
 - Each network's Address Book is protected by its own `std::sync::Mutex`
-- Only locked by that network's cache updater (every 5 seconds)
+- Locked briefly by that network's cache updater (every 5 seconds), its activation observer while sampling, and, on a custom Testnet, its initial peer resolver (every 30 seconds)
 - DNS queries never lock the mutex directly
 
 **Poisoning Recovery:**

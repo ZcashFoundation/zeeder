@@ -17,6 +17,7 @@ use crate::{
         activation::{self, ActivationTarget},
         address_cache,
         chain_tip::SeederChainTip,
+        initial_peers,
     },
     dns::{
         rate_limiter::RateLimiter,
@@ -155,6 +156,15 @@ async fn spawn_network_crawler(
     )
     .await;
 
+    // Only a custom Testnet zone lists initial peers, and its zebra-network
+    // config has none, so this task is what brings them to the crawler.
+    let initial_peer_resolver = (!zone.initial_testnet_peers.is_empty()).then(|| {
+        initial_peers::spawn(
+            address_book.clone(),
+            zone.initial_testnet_peers.clone(),
+            network_label,
+        )
+    });
     let servable_peers = address_cache::spawn(
         address_book.clone(),
         zcash_network.clone(),
@@ -181,9 +191,15 @@ async fn spawn_network_crawler(
         servable_peers,
     )?;
 
-    // Dropping this guard aborts both the crawler and activation observer;
-    // `misbehavior_sender` also keeps zebra-network's batch task alive.
-    let crawler_guard = (peer_set, misbehavior_sender, activation_observer);
+    // Dropping this guard aborts the crawler, the activation observer, and the
+    // initial peer resolver; `misbehavior_sender` also keeps zebra-network's
+    // batch task alive.
+    let crawler_guard = (
+        peer_set,
+        misbehavior_sender,
+        activation_observer,
+        initial_peer_resolver,
+    );
 
     Ok((seed_zone, crawler_guard))
 }
@@ -281,6 +297,47 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use super::*;
+    use crate::config;
+
+    /// A custom Testnet crawler dials its configured peer, which reaches it
+    /// only through Zeeder's initial peer resolver: its zebra-network config
+    /// lists no initial peers.
+    ///
+    /// The crawler starts from Zeeder's own configuration, with only its
+    /// listener and crawl interval changed for the test. A local listener plays
+    /// the node.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_custom_testnet_crawler_dials_its_configured_peer() -> Result<()> {
+        let node = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let LoadedConfig {
+            settings,
+            mut network_configs,
+        } = config::tests::load_custom_testnet(
+            "seeder-dials-configured-peer",
+            &[node.local_addr()?.to_string()],
+        )?;
+        let mut network_config = network_configs
+            .remove(&ZcashNetwork::Testnet)
+            .ok_or_else(|| eyre!("validation derives a network config for every zone"))?;
+        network_config.listen_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        network_config.crawl_new_peer_interval = Duration::from_secs(1);
+
+        let (_seed_zone, _crawler_guard) = tokio::time::timeout(
+            Duration::from_secs(10),
+            spawn_network_crawler(
+                ZcashNetwork::Testnet,
+                &settings.zones[&ZcashNetwork::Testnet],
+                network_config,
+                "/zeeder-test/".to_owned(),
+            ),
+        )
+        .await??;
+
+        let (_connection, dialer) =
+            tokio::time::timeout(Duration::from_secs(10), node.accept()).await??;
+        assert!(dialer.ip().is_loopback());
+        Ok(())
+    }
 
     #[test]
     fn dns_bind_error_includes_configured_address() {
