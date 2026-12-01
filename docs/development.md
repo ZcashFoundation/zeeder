@@ -67,7 +67,7 @@ zeeder/
 - **`commands.rs`**: CLI parsing, config loading, and command dispatch
 - **`config.rs`**: `SeederConfig` struct, configuration loading
 - **`seeder.rs`**: Composition root for crawling, DNS serving, and shutdown
-- **`crawl/`**: Activation observation, chain tip, peer servability, and servable peer cache
+- **`crawl/`**: Activation observation, chain tip, custom Testnet peer resolution, peer servability, and servable peer cache
 - **`dns/`**: DNS request handling and rate limiting
 - **`metrics.rs`**: Prometheus metrics initialization
 
@@ -91,6 +91,7 @@ zeeder/
 - `activation::spawn()`: Diverse, sustained peer observer that persists and publishes activation
 - `classify_peer()`: Peer servability predicate
 - `address_cache::spawn()`: One network's servable peer refresh loop and crawler monitoring
+- `initial_peers::spawn()`: A custom Testnet's repeated lookup of its configured peers, feeding the crawler's address book
 - `ServablePeers`: Shuffled, capped peer snapshot for DNS queries
 
 **DNS (`dns/`):**

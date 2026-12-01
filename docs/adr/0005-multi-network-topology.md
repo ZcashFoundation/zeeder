@@ -66,11 +66,10 @@ Per-network metrics (`zeeder_peers_servable`, `zeeder_peers_unservable`,
 ## Consequences
 
 - A private test network can be crawled and served deterministically by pointing
-  the testnet zone at its parameters and peers. Its peer cache is keyed by
-  network name and magic, and it never dials the public Testnet seeders. Its
-  magic must differ from public Testnet's, so it cannot complete handshakes with
-  public Testnet peers. It keeps the `testnet` metric label and P2P port
-  `18233`.
+  the testnet zone at its parameters and peers. It keeps no peer cache, and it
+  never dials the public Testnet seeders. Its magic must differ from public
+  Testnet's, so it cannot complete handshakes with public Testnet peers. It
+  keeps the `testnet` metric label and P2P port `18233`.
 - Custom Testnet parameters need a config file in practice: the environment
   source lowercases keys, and Zebra's activation-height names are
   case-sensitive. The config file path can be set with `ZEEDER_CONFIG` for
@@ -110,6 +109,17 @@ Per-network metrics (`zeeder_peers_servable`, `zeeder_peers_unservable`,
   initial peer, and take its parameters and DNS names from a single
   configuration source, which no other source may extend. Validation derives
   each zone's crawler configuration once, and startup uses that value.
+- 2026-12-01: A custom Testnet's crawler configuration has no initial peers and
+  no peer cache. zebra-network still validates `initial_testnet_peers` while it
+  parses the parameters, but Zeeder resolves the names itself, right after
+  startup and every 30 seconds, and adds their addresses to the crawler's
+  address book (see ADR 0001). zebra-network resolves initial peers only once
+  and dials each initial or cached peer only once, so a node whose name did not
+  resolve, or that was not listening, at startup was never crawled. One case
+  still needs a restart. zebra-network stops dialing an address three days
+  after it was last seen if its last dial failed. A name that later resolves to
+  that address again does not change this, so a node that comes back on such an
+  address is crawled only after a restart. Zeeder logs a warning for it.
 
 ## Alternatives Considered
 

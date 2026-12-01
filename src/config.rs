@@ -15,6 +15,7 @@ use std::{
     num::NonZeroU32,
 };
 use zebra_chain::parameters::Network;
+use zebra_network::CacheDir;
 
 /// Zeeder process configuration.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -162,8 +163,9 @@ impl ZoneConfig {
     /// servability, and activation observer) reads the network from it. The
     /// P2P listener binds the network's default port (mainnet `8233`, testnet
     /// `18233`), so two crawlers in one process never collide. zebra-network
-    /// keys the peer cache file by network name and, for a custom Testnet, by
-    /// network magic.
+    /// keys the peer cache file by network name. A custom Testnet has no
+    /// initial peers or peer cache in this configuration, because Zeeder adds
+    /// its configured peers to the crawler while it runs.
     fn network_config(&self, network: ZcashNetwork) -> Result<zebra_network::Config> {
         let label = network.label();
         let mut config = match (network, &self.testnet_parameters) {
@@ -210,7 +212,7 @@ fn custom_testnet_config(
             .wrap_err_with(|| format!("zones.testnet.initial_testnet_peers[{index}] is invalid"))?;
     }
 
-    let config: zebra_network::Config = toml::Table::from_iter([
+    let mut config: zebra_network::Config = toml::Table::from_iter([
         ("network".to_owned(), toml::Value::from("Testnet")),
         (
             "testnet_parameters".to_owned(),
@@ -233,15 +235,23 @@ fn custom_testnet_config(
         "zones.testnet.testnet_parameters must set a network_magic distinct from public Testnet; remove testnet_parameters to crawl public Testnet"
     );
 
+    // zebra-network resolves its initial peers once, and never retries an
+    // initial or cached peer whose first connection failed. Zeeder resolves the
+    // configured peers itself, repeatedly, so they reach the crawler as
+    // retryable candidates (see `crawl::initial_peers`).
+    config.initial_testnet_peers.clear();
+    config.cache_dir = CacheDir::disabled();
+
     Ok(config)
 }
 
-/// Check that a custom Testnet peer is a `host:port` zebra-network can resolve.
+/// Check that a custom Testnet peer is a `host:port` the system resolver
+/// accepts.
 ///
-/// zebra-network panics on an address without a valid port when it resolves
-/// its initial peers, so a malformed entry would stop every zone's crawler.
-/// This checks syntax only: name lookup happens at startup and may fail
-/// transiently.
+/// A lookup without a valid port never succeeds, so Zeeder rejects a malformed
+/// entry at startup instead of retrying it forever. This checks syntax only:
+/// Zeeder looks the name up while it runs, and retries a name that does not
+/// resolve yet.
 fn validate_initial_peer(peer: &str) -> Result<()> {
     let port = if let Ok(addr) = peer.parse::<SocketAddr>() {
         addr.port()
@@ -567,7 +577,7 @@ fn ensure_zones_are_disjoint(zone_domains: &[(ZcashNetwork, LowerName)]) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         fs,
@@ -660,7 +670,7 @@ ttl = 600
             "| `zones.<network>.additional_nameservers` | `ZEEDER__ZONES__<NETWORK>__ADDITIONAL_NAMESERVERS` | `[]` | Comma-separated additional out-of-zone nameservers |",
             "| `zones.<network>.ttl` | `ZEEDER__ZONES__<NETWORK>__TTL` | `600` | DNS response TTL in seconds |",
             "| `zones.testnet.testnet_parameters` | (config file only) | (public Testnet) | Custom Testnet parameters in Zebra's `[network.testnet_parameters]` format |",
-            "| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet; required with `testnet_parameters` |",
+            "| `zones.testnet.initial_testnet_peers` | `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS` | `[]` | Comma-separated `host:port` peers of the custom Testnet, resolved again every 30 seconds; required with `testnet_parameters` |",
             "| `rate_limit.queries_per_second` | `ZEEDER__RATE_LIMIT__QUERIES_PER_SECOND` | `10` | Max queries/sec per IP; must be greater than 0 |",
             "| `rate_limit.burst_size` | `ZEEDER__RATE_LIMIT__BURST_SIZE` | `20` | Burst capacity; must be greater than 0 |",
             "| `metrics.endpoint_addr` | `ZEEDER__METRICS__ENDPOINT_ADDR` | (disabled) | Prometheus endpoint |",
@@ -778,6 +788,19 @@ NU5 = 1
         format!("{CUSTOM_TESTNET_ZONE}{CUSTOM_TESTNET_PEERS}{CUSTOM_TESTNET_PARAMETERS}")
     }
 
+    /// Load a single custom Testnet zone that lists `peers`, as a config file
+    /// with no ambient `ZEEDER__*` overrides.
+    pub(crate) fn load_custom_testnet(name: &str, peers: &[String]) -> TestResult<LoadedConfig> {
+        let peers = toml::Value::from(peers.to_vec());
+        load_toml(
+            name,
+            &format!(
+                "{CUSTOM_TESTNET_ZONE}initial_testnet_peers = {peers}\n{CUSTOM_TESTNET_PARAMETERS}"
+            ),
+            &[],
+        )
+    }
+
     fn crawler_config(
         config: &LoadedConfig,
         network: ZcashNetwork,
@@ -789,13 +812,12 @@ NU5 = 1
     }
 
     #[test]
-    fn custom_testnet_reaches_the_crawler_config_and_cache_paths() -> TestResult {
+    fn custom_testnet_reaches_the_crawler_config_without_startup_peers() -> TestResult {
         let config = load_toml(
             "custom-testnet",
             &format!("{MAINNET_ZONE_TOML}{}", custom_testnet_toml()),
             &[],
         )?;
-        let public_testnet = Network::new_default_testnet();
 
         let network_config = crawler_config(&config, ZcashNetwork::Testnet)?;
         let network = &network_config.network;
@@ -807,33 +829,37 @@ NU5 = 1
             network.default_port(),
             "the crawler listens on the custom network's default port"
         );
+        assert!(
+            network_config.initial_peer_hostnames().is_empty(),
+            "zebra-network resolves no initial peers, so it never falls back to public seeders"
+        );
         assert_eq!(
-            network_config
-                .initial_peer_hostnames()
-                .into_iter()
-                .collect::<Vec<_>>(),
+            network_config.cache_dir.peer_cache_file_path(network),
+            None,
+            "zebra-network loads no cached peers it would dial only once"
+        );
+        assert_eq!(
+            config.settings.zones[&ZcashNetwork::Testnet].initial_testnet_peers,
             [
                 "zebra-0.zebra:18233",
                 "zebra-1.zebra:18233",
                 "zebra-2.zebra:18233"
             ],
-            "the crawler bootstraps from the configured peers only"
+            "the zone keeps the configured peers for Zeeder to resolve"
         );
 
-        let cache_dir = &network_config.cache_dir;
-        let peer_cache = cache_dir
-            .peer_cache_file_path(network)
-            .ok_or_else(|| eyre!("the default cache is enabled"))?;
-        assert!(peer_cache.ends_with("network/privatetestnet-00010007.peers"));
-        assert_ne!(
-            Some(peer_cache),
-            cache_dir.peer_cache_file_path(&public_testnet)
-        );
-
+        let mainnet = crawler_config(&config, ZcashNetwork::Mainnet)?;
         assert_eq!(
-            crawler_config(&config, ZcashNetwork::Mainnet)?.network,
+            mainnet.network,
             Network::Mainnet,
             "another zone in the same file keeps its public network"
+        );
+        assert!(
+            mainnet
+                .cache_dir
+                .peer_cache_file_path(&mainnet.network)
+                .is_some(),
+            "a public network keeps its peer cache"
         );
         Ok(())
     }
