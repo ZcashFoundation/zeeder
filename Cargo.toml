@@ -10,7 +10,7 @@ categories = ["cryptography::cryptocurrencies", "network-programming"]
 
 
 [dependencies]
-tokio = { version = "1.52", default-features = false, features = [
+tokio = { version = "1.54", default-features = false, features = [
     "macros",
     "net",
     "rt-multi-thread",
@@ -43,15 +43,15 @@ color-eyre = { version = "0.6", default-features = false, features = [
     "track-caller",
 ] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-zebra-network = { version = "15.0.0", default-features = false }
-zebra-chain = { version = "15.0.0", default-features = false }
+zebra-network = { version = "17.0.0", default-features = false }
+zebra-chain = { version = "16.1.0", default-features = false }
 dotenvy = { version = "0.15.7", default-features = false }
-rand = { version = "0.10.1", default-features = false, features = [
+rand = { version = "0.10.4", default-features = false, features = [
     "thread_rng",
 ] }
-async-trait = { version = "0.1.89", default-features = false }
-hickory-server = { version = "0.26.1", default-features = false }
-hickory-proto = { version = "0.26.1", default-features = false, features = [
+async-trait = { version = "0.1.92", default-features = false }
+hickory-server = { version = "0.26.4", default-features = false }
+hickory-proto = { version = "0.26.4", default-features = false, features = [
     "std",
 ] }
 metrics = { version = "0.24.6", default-features = false }
@@ -73,7 +73,7 @@ toml = { version = "1", default-features = false, features = [
 temp-env = { version = "0.3", default-features = false }
 
 [build-dependencies]
-vergen-gitcl = { version = "10.0", default-features = false, features = ["build"] }
+vergen-gitcl = { version = "10.1", default-features = false, features = ["build"] }
 
 [lints.rust]
 unsafe_code = "forbid"
