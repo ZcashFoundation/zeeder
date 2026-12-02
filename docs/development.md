@@ -6,7 +6,7 @@ Guide for contributors and developers working on zeeder.
 
 ### Prerequisites
 
-- Rust from `rust-toolchain.toml` (`1.95.0`, with `clippy` and `rustfmt`)
+- Rust from `rust-toolchain.toml` (`1.100.1`, with `clippy` and `rustfmt`)
 - Git
 - Docker (optional, for testing)
 
