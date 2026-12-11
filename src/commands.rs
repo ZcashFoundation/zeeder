@@ -241,11 +241,11 @@ mod tests {
             "--cache-dir",
             "/cache/zebra",
             "--activation-height",
-            "4465026",
+            "4726000",
             "--confirmation-height",
-            "4466026",
+            "4727000",
             "--minimum-protocol-version",
-            "170180",
+            "170200",
         ])?;
 
         assert!(matches!(
@@ -253,9 +253,9 @@ mod tests {
             Commands::AttestActivation {
                 network: ZcashNetwork::Testnet,
                 cache_dir,
-                activation_height: 4_465_026,
-                confirmation_height: 4_466_026,
-                minimum_protocol_version: 170_180,
+                activation_height: 4_726_000,
+                confirmation_height: 4_727_000,
+                minimum_protocol_version: 170_200,
             } if cache_dir == std::path::Path::new("/cache/zebra")
         ));
         Ok(())

@@ -411,7 +411,8 @@ extend_funding_stream_addresses_as_required = true
     /// The network's own nodes reject a peer below the current protocol version
     /// from their first upgrade after `BeforeOverwinter`, so neither a peer at
     /// `170_150`, the no-chain-tip fallback floor, nor one at `170_180`, public
-    /// Testnet's NU7 version, is served.
+    /// Testnet's NU7 version, nor one at `170_190`, Mainnet's NU7 version, is
+    /// served.
     #[tokio::test]
     async fn private_testnet_peers_are_servable_at_the_custom_network_floor()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -432,7 +433,7 @@ extend_funding_stream_addresses_as_required = true
             assert!(tip.is_activation_confirmed(), "{shape}");
             assert_eq!(
                 min_protocol_version,
-                Version(170_190),
+                Version(170_200),
                 "{shape}: the crawler starts at the custom network's floor"
             );
 
@@ -450,18 +451,22 @@ extend_funding_stream_addresses_as_required = true
                     false,
                 );
             }
-            let outdated_peers =
-                [(4, Version(170_150)), (5, Version(170_180))].map(|(host, version)| {
-                    let addr = peer([10, 0, 0, host], network.default_port());
-                    update_connected_peer_with_version(
-                        &mut book,
-                        addr,
-                        PeerServices::NODE_NETWORK,
-                        false,
-                        version,
-                    );
-                    (addr, version)
-                });
+            let outdated_peers = [
+                (4, Version(170_150)),
+                (5, Version(170_180)),
+                (6, Version(170_190)),
+            ]
+            .map(|(host, version)| {
+                let addr = peer([10, 0, 0, host], network.default_port());
+                update_connected_peer_with_version(
+                    &mut book,
+                    addr,
+                    PeerServices::NODE_NETWORK,
+                    false,
+                    version,
+                );
+                (addr, version)
+            });
 
             let peers = servable_peers(
                 &book,
@@ -572,11 +577,19 @@ extend_funding_stream_addresses_as_required = true
         let custom = crate::seeder::crawler_floor(&custom_config).await;
         assert_eq!(custom.confirmation_path, None);
         assert!(custom.tip.is_activation_confirmed());
-        assert_eq!(custom.min_protocol_version, Version(170_190));
+        assert_eq!(custom.min_protocol_version, Version(170_200));
 
-        for (network, record) in [
-            (Network::Mainnet, "network/mainnet.activation"),
-            (Network::new_default_testnet(), "network/testnet.activation"),
+        for (network, record, previous_floor) in [
+            (
+                Network::Mainnet,
+                "network/mainnet.activation",
+                Version(170_160),
+            ),
+            (
+                Network::new_default_testnet(),
+                "network/testnet.activation",
+                Version(170_180),
+            ),
         ] {
             let public = crate::seeder::crawler_floor(&zebra_network::Config {
                 network,
@@ -591,7 +604,7 @@ extend_funding_stream_addresses_as_required = true
                 "{record}"
             );
             assert!(!public.tip.is_activation_confirmed(), "{record}");
-            assert_eq!(public.min_protocol_version, Version(170_160), "{record}");
+            assert_eq!(public.min_protocol_version, previous_floor, "{record}");
         }
         Ok(())
     }
