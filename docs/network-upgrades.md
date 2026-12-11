@@ -53,7 +53,7 @@ The normal path is peer observation. An operator attestation applies when a rele
 
 The `attest-activation` command requires the operator to supply the activation height, confirmation height, and minimum protocol version. It rejects the command unless all 3 values exactly match the target compiled into that Zeeder binary, and the rejection error prints the expected triple. On a match, it atomically writes the same confirmation record the observer would write. Exact matching prevents a stale command from confirming a future dependency-provided target; it does not verify chain state. Running this command is an explicit operator assertion that the network has independently been verified beyond the supplied confirmation height.
 
-A running seeder reads the confirmation record only at startup, so stop the seeder, run the command, then start it. Attestation raises the floor, which drops previous-version peers from DNS. When few peers have upgraded, the answer set can be small. Verify the chain independently before attesting. The following examples use the Testnet NU7 target:
+A running seeder reads the confirmation record only at startup, so stop the seeder, run the command, then start it. Attestation raises the floor, which drops previous-version peers from DNS. When few peers have upgraded, the answer set can be small. Verify the chain independently before attesting. The following examples use the Testnet NU8 target:
 
 ```bash
 # Container deployment: stop the old seeder, then use the new pinned image.
@@ -64,9 +64,9 @@ docker run --rm \
   attest-activation \
   --network testnet \
   --cache-dir /cache/zebra \
-  --activation-height 4465026 \
-  --confirmation-height 4466026 \
-  --minimum-protocol-version 170180
+  --activation-height 4726000 \
+  --confirmation-height 4727000 \
+  --minimum-protocol-version 170200
 ```
 
 ```bash
@@ -74,9 +74,9 @@ docker run --rm \
 sudo -u zeeder /opt/zeeder/zeeder attest-activation \
   --network testnet \
   --cache-dir /var/cache/zeeder/zebra \
-  --activation-height 4465026 \
-  --confirmation-height 4466026 \
-  --minimum-protocol-version 170180
+  --activation-height 4726000 \
+  --confirmation-height 4727000 \
+  --minimum-protocol-version 170200
 ```
 
 Do not add this command to a recurring startup script. A recurring attestation would automatically approve every future compiled target and bypass the independent observer.

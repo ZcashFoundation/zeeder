@@ -724,13 +724,13 @@ mod tests {
     }
 
     #[test]
-    fn latest_testnet_target_requires_reorg_safe_nu7_depth() {
+    fn latest_testnet_target_requires_reorg_safe_nu8_depth() {
         let target = ActivationTarget::latest(&Network::new_default_testnet());
 
-        assert_eq!(target.activation_height, Height(4_465_026));
-        assert_eq!(target.confirmation_height, Height(4_466_026));
-        assert_eq!(target.required_version, Version(170_180));
-        assert_eq!(target.pre_activation_height, Height(4_465_025));
+        assert_eq!(target.activation_height, Height(4_726_000));
+        assert_eq!(target.confirmation_height, Height(4_727_000));
+        assert_eq!(target.required_version, Version(170_200));
+        assert_eq!(target.pre_activation_height, Height(4_725_999));
     }
 
     #[test]
@@ -890,11 +890,11 @@ mod tests {
     }
 
     #[test]
-    fn v1_7_0_testnet_confirmation_record_still_matches() {
+    fn nu7_testnet_confirmation_record_no_longer_matches() {
         let record = "activation_height=4465026\nconfirmation_height=4466026\nminimum_protocol_version=170180\n";
 
         assert!(
-            ActivationTarget::latest(&Network::new_default_testnet())
+            !ActivationTarget::latest(&Network::new_default_testnet())
                 .matches_confirmation_record(record)
         );
     }
@@ -953,9 +953,10 @@ mod tests {
         let cache_dir = CacheDir::custom_path(std::env::temp_dir());
 
         for (activation, confirmation, version) in [
-            (4_465_026, 4_466_026, 170_160),
-            (4_465_026, 4_466_025, 170_180),
-            (4_465_025, 4_466_026, 170_180),
+            (4_465_026, 4_466_026, 170_180),
+            (4_726_000, 4_727_000, 170_180),
+            (4_726_000, 4_726_999, 170_200),
+            (4_725_999, 4_727_000, 170_200),
         ] {
             let result = attest_confirmation(
                 &cache_dir,
