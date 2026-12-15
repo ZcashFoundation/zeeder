@@ -408,11 +408,8 @@ extend_funding_stream_addresses_as_required = true
     /// Healthy private custom-Testnet peers are served at the custom network's
     /// floor, which the crawler enforces from startup.
     ///
-    /// The network's own nodes reject a peer below the current protocol version
-    /// from their first upgrade after `BeforeOverwinter`, so neither a peer at
-    /// `170_150`, the no-chain-tip fallback floor, nor one at `170_180`, public
-    /// Testnet's NU7 version, nor one at `170_190`, Mainnet's NU7 version, is
-    /// served.
+    /// The public Testnet NU8 minimum of `170_200` is too low for a custom
+    /// Testnet running Zebra 8.0.0.
     #[tokio::test]
     async fn private_testnet_peers_are_servable_at_the_custom_network_floor()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -433,7 +430,7 @@ extend_funding_stream_addresses_as_required = true
             assert!(tip.is_activation_confirmed(), "{shape}");
             assert_eq!(
                 min_protocol_version,
-                Version(170_200),
+                Version(170_210),
                 "{shape}: the crawler starts at the custom network's floor"
             );
 
@@ -455,6 +452,7 @@ extend_funding_stream_addresses_as_required = true
                 (4, Version(170_150)),
                 (5, Version(170_180)),
                 (6, Version(170_190)),
+                (7, Version(170_200)),
             ]
             .map(|(host, version)| {
                 let addr = peer([10, 0, 0, host], network.default_port());
@@ -577,13 +575,13 @@ extend_funding_stream_addresses_as_required = true
         let custom = crate::seeder::crawler_floor(&custom_config).await;
         assert_eq!(custom.confirmation_path, None);
         assert!(custom.tip.is_activation_confirmed());
-        assert_eq!(custom.min_protocol_version, Version(170_200));
+        assert_eq!(custom.min_protocol_version, Version(170_210));
 
         for (network, record, previous_floor) in [
             (
                 Network::Mainnet,
                 "network/mainnet.activation",
-                Version(170_160),
+                Version(170_190),
             ),
             (
                 Network::new_default_testnet(),
@@ -746,6 +744,50 @@ extend_funding_stream_addresses_as_required = true
             peers.ipv4.is_empty(),
             "peers on a non-default port must not be served"
         );
+    }
+
+    #[test]
+    fn mainnet_prefers_nu8_peers_then_removes_fallbacks_on_confirmation() {
+        let network = Network::Mainnet;
+        let target = crate::crawl::activation::ActivationTarget::latest(&network);
+        let tip = SeederChainTip::new(target, false);
+        let mut book = empty_book();
+        let nu7 = peer([20, 1, 1, 1], 8233);
+        let release_candidate = peer([30, 1, 1, 1], 8233);
+        let nu8 = peer([40, 1, 1, 1], 8233);
+        for (addr, version) in [
+            (peer([50, 1, 1, 1], 8233), Version(170_160)),
+            (nu7, Version(170_190)),
+            (release_candidate, Version(170_200)),
+            (nu8, Version(170_210)),
+        ] {
+            update_connected_peer_with_version(
+                &mut book,
+                addr,
+                PeerServices::NODE_NETWORK,
+                false,
+                version,
+            );
+        }
+
+        let snapshot = || {
+            servable_peers(
+                &book,
+                &network,
+                Version::min_remote_for_height(&network, tip.best_tip_height()),
+                target.required_version,
+                "mainnet",
+                false,
+            )
+        };
+        let before = snapshot();
+        assert_eq!(before.ipv4.len(), 3);
+        assert_eq!(before.ipv4[0], nu8);
+        assert!(before.ipv4.contains(&nu7));
+        assert!(before.ipv4.contains(&release_candidate));
+
+        tip.confirm_activation();
+        assert_eq!(&*snapshot().ipv4, &[nu8]);
     }
 
     #[test]

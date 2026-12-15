@@ -1,12 +1,22 @@
 # Network Upgrade Runbook
 
-On Mainnet and public Testnet, Zeeder can be deployed before a network upgrade without dropping nodes that remain valid under the previous protocol version. A dependency bump supplies a new activation target; the running seeder raises its protocol floor only after its own diverse peer observations show that the activation is safely buried.
+Deploy Zeeder before a network upgrade so it can reach upgraded peers. On Mainnet and public Testnet, Zeeder prefers those peers in DNS answers while it gathers evidence to raise the minimum protocol version it accepts.
+
+## NU8
+
+Upgrade Mainnet seeders to Zeeder 1.11.0 before [NU8 at block 3,685,000](https://zips.z.cash/zip-0280). Zeeder 1.10.0 advertises `170200`. After activation, Mainnet nodes enforcing `170210` will refuse its handshakes, leaving the seeder unable to refresh those addresses for DNS.
+
+Zeeder 1.11.0 advertises `170210` on all networks. Check `zeeder_min_protocol_version` for the minimum it accepts on each network.
+
+- **Mainnet** starts at `170190` and prefers peers at `170210`. If your seeder never confirmed NU7, its floor rises from `170160` to `170190` on restart. A saved NU7 record is ignored with a warning. Zeeder requires evidence at or above block **3,686,000** before it raises the floor to `170210`.
+- **Public Testnet** keeps its NU8 target of `170200` at block 4,726,000, with confirmation at 4,727,000. A matching record remains valid. Without one, the floor starts at `170180`.
+- **Custom Testnet** requires `170210` from startup. Upgrade your nodes to Zebra 8.0.0 or a compatible version before upgrading Zeeder. Otherwise, DNS answers can be empty.
 
 ## Activation Model
 
-Each Mainnet and public Testnet crawler starts immediately below the newest activation height compiled into zebra-chain, which keeps zebra-network's handshake at the previous protocol-version floor. The activation observer then samples recently live peers from Zeeder's own address book through isolated Zcash handshakes. It does not query a configured node, remote procedure call endpoint, block explorer, or public API.
+Without a matching confirmation record, each Mainnet and public Testnet crawler starts one block below the newest activation height compiled into zebra-chain. This keeps zebra-network's handshake at the previous protocol-version floor. The activation observer samples recently live peers from Zeeder's own address book through isolated Zcash handshakes. It does not query a configured node, remote procedure call endpoint, block explorer, or public API.
 
-The floor advances only after all of these conditions hold:
+The observer raises the floor when all of these conditions hold.
 
 - At most 64 available IPv4 `/16` or IPv6 `/32` network groups are selected uniformly, with 1 peer sampled from each selected group.
 - At least 12 groups participate.
@@ -34,9 +44,7 @@ Trigger this procedure when a Zebra release sets an upgrade activation height fo
 5. Fix Zebra API changes, and update any documentation invalidated by the release.
 6. Release Zeeder through the [release process](development.md#release-process).
 
-On Mainnet and public Testnet, deploying promptly gives the observer time to populate a diverse address book before activation. Deployment does not itself remove peers on the previous protocol version, because the floor does not move at deploy time. A custom Testnet's floor does move at deploy time; see [Custom Testnet](#custom-testnet).
-
-After activation, upgraded peers refuse handshakes from a seeder that advertises an older protocol version. A seeder built before the target is known therefore loses those peers, so deploy a release that includes the target before activation.
+Deploying promptly gives the crawler time to populate a diverse address book before activation. On public networks, the starting floor is the minimum for the previous upgrade. That can be higher than the floor on a seeder that never confirmed that upgrade. See [Custom Testnet](#custom-testnet) for the separate startup rule.
 
 ## Operator Procedure
 
@@ -47,13 +55,17 @@ Replace the binary or image while preserving the cache volume:
 
 No network-upgrade configuration is required. Zones, nameservers, time to live values, DNS delegation, listener ports, and rate limits remain independent of the activation target.
 
+If you run several seeders, upgrade one first. [Verify the floor](#verify-the-floor) and check that each zone returns peer addresses over UDP and TCP before continuing. Peer discovery can take several minutes after a restart.
+
 ### Attest an Already-Activated Target
 
 The normal path is peer observation. An operator attestation applies when a release's compiled target is already past its confirmation height but the observer cannot reach quorum, for example because most of a test network's peers have not upgraded. Check the `zeeder_activation_probes_total` outcomes first: refused or unanswered handshakes point to a probing problem rather than to peers that have not upgraded. It is not a routine step.
 
 The `attest-activation` command requires the operator to supply the activation height, confirmation height, and minimum protocol version. It rejects the command unless all 3 values exactly match the target compiled into that Zeeder binary, and the rejection error prints the expected triple. On a match, it atomically writes the same confirmation record the observer would write. Exact matching prevents a stale command from confirming a future dependency-provided target; it does not verify chain state. Running this command is an explicit operator assertion that the network has independently been verified beyond the supplied confirmation height.
 
-A running seeder reads the confirmation record only at startup, so stop the seeder, run the command, then start it. Attestation raises the floor, which drops previous-version peers from DNS. When few peers have upgraded, the answer set can be small. Verify the chain independently before attesting. The following examples use the Testnet NU8 target:
+A running seeder reads the record only at startup. Stop one seeder, run the command, and restart it with its existing cache. Check that the floor has risen and that the seeder can still return peers over UDP and TCP before continuing with another instance.
+
+**Use these Mainnet examples only after independently verifying that the canonical chain has reached block 3,686,000 and the observer cannot reach quorum.** For public Testnet, use `--network testnet`, `--activation-height 4726000`, `--confirmation-height 4727000`, and `--minimum-protocol-version 170200` after verifying that network separately.
 
 ```bash
 # Container deployment: stop the old seeder, then use the new pinned image.
@@ -62,30 +74,32 @@ docker run --rm \
   --entrypoint /app/zeeder \
   <image-ref> \
   attest-activation \
-  --network testnet \
+  --network mainnet \
   --cache-dir /cache/zebra \
-  --activation-height 4726000 \
-  --confirmation-height 4727000 \
-  --minimum-protocol-version 170200
+  --activation-height 3685000 \
+  --confirmation-height 3686000 \
+  --minimum-protocol-version 170210
 ```
 
 ```bash
 # systemd deployment: run as the service account against its cache.
 sudo -u zeeder /opt/zeeder/zeeder attest-activation \
-  --network testnet \
+  --network mainnet \
   --cache-dir /var/cache/zeeder/zebra \
-  --activation-height 4726000 \
-  --confirmation-height 4727000 \
-  --minimum-protocol-version 170200
+  --activation-height 3685000 \
+  --confirmation-height 3686000 \
+  --minimum-protocol-version 170210
 ```
 
-Do not add this command to a recurring startup script. A recurring attestation would automatically approve every future compiled target and bypass the independent observer.
+Do not run this command on every startup. It would recreate a matching record even after you removed it to resume observation.
 
 ### Verify the Floor
 
 ```bash
-curl -s http://127.0.0.1:9999/metrics | grep -E 'zeeder_min_protocol_version|zeeder_activation_(confirmed|ready_groups|total_groups|qualifying_sweeps|probes_total)|zeeder_peers_(servable|unservable)'
+curl -fsS http://127.0.0.1:9999/metrics | grep -E 'zeeder_min_protocol_version|zeeder_activation_(confirmed|ready_groups|total_groups|qualifying_sweeps|probes_total)|zeeder_peers_(servable|unservable)|zcash_net_peers_connected'
 ```
+
+For Mainnet NU8, check that Zeeder has negotiated `170210` before rolling out to other seeders. On a seeder running the two public zones, look for a nonzero `zcash_net_peers_connected` counter with `min_version="170190"` and `negotiated_version="170210"` before Mainnet confirmation. This counter records negotiations. Check DNS separately because the seeder can return fallback peers while it waits for confirmation.
 
 Before observer confirmation, `zeeder_min_protocol_version` reports the previous upgrade's floor, and nodes valid under that floor remain eligible for DNS. DNS answers prefer target-version peers and use previous-version peers only to fill remaining response capacity. The activation gauges and the `activation observation sweep` log report total groups, ready groups, and consecutive qualifying sweeps. `zeeder_activation_confirmed` reports `1` once the target is confirmed, and `zeeder_activation_probes_total` counts each probe's outcome, which shows why groups do not qualify. [Operations](operations.md#metrics) explains each outcome.
 
@@ -112,7 +126,7 @@ An observed or operator-attested confirmation is sticky because the matching rec
 | Question | Answer |
 |----------|--------|
 | Does an upgrade require Zeeder configuration changes? | No |
-| Can the new image be deployed before activation? | Yes on Mainnet and public Testnet; deployment keeps the previous floor. After activation, upgraded peers refuse a seeder that advertises an older protocol version, so a seeder built before the target is known loses them. On a custom Testnet, upgrade the network's nodes first; see [Custom Testnet](#custom-testnet) |
+| Can the new image be deployed before activation? | Yes. Deploy before activation on public networks. The starting floor is the previous upgrade's minimum. On a [custom Testnet](#custom-testnet), upgrade the network's nodes first. |
 | What causes the floor to rise? | 75% of a uniform sample of 12 to 64 network groups qualifying across 3 consecutive sweeps, at least 125 seconds apart, after the confirmation height |
 | Does Zeeder depend on a node or endpoint? | No; each instance observes peers from its own address book |
 | Must the peer cache be cleared? | No; preserve it for observation and restart continuity |
