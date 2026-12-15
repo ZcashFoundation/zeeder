@@ -714,13 +714,13 @@ mod tests {
     }
 
     #[test]
-    fn latest_mainnet_target_requires_reorg_safe_nu7_depth() {
+    fn latest_mainnet_target_requires_reorg_safe_nu8_depth() {
         let target = ActivationTarget::latest(&Network::Mainnet);
 
-        assert_eq!(target.activation_height, Height(3_543_405));
-        assert_eq!(target.confirmation_height, Height(3_544_405));
-        assert_eq!(target.required_version, Version(170_190));
-        assert_eq!(target.pre_activation_height, Height(3_543_404));
+        assert_eq!(target.activation_height, Height(3_685_000));
+        assert_eq!(target.confirmation_height, Height(3_686_000));
+        assert_eq!(target.required_version, Version(170_210));
+        assert_eq!(target.pre_activation_height, Height(3_684_999));
     }
 
     #[test]
@@ -923,13 +923,58 @@ mod tests {
     #[test]
     fn persisted_confirmation_must_match_the_compiled_target_exactly() {
         let target = ActivationTarget::latest(&Network::Mainnet);
-        let record = target.confirmation_record();
+        assert!(target.matches_confirmation_record(
+            "activation_height=3685000\nconfirmation_height=3686000\nminimum_protocol_version=170210\n"
+        ));
+        assert!(!target.matches_confirmation_record(
+            "activation_height=3685000\nconfirmation_height=3686000\nminimum_protocol_version=170200\n"
+        ));
+    }
 
-        assert!(target.matches_confirmation_record(&record));
-        assert!(!target.matches_confirmation_record(&record.replace(
-            "minimum_protocol_version=170190",
-            "minimum_protocol_version=170160"
-        )));
+    #[tokio::test]
+    async fn nu8_restart_ignores_mainnet_nu7_and_preserves_testnet_nu8()
+    -> Result<(), Box<dyn Error>> {
+        let cache_root = std::env::temp_dir().join(format!(
+            "zeeder-nu8-restart-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_micros()
+        ));
+        let records = cache_root.join("network");
+        std::fs::create_dir_all(&records)?;
+        std::fs::write(
+            records.join("mainnet.activation"),
+            "activation_height=3543405\nconfirmation_height=3544405\nminimum_protocol_version=170190\n",
+        )?;
+        std::fs::write(
+            records.join("testnet.activation"),
+            "activation_height=4726000\nconfirmation_height=4727000\nminimum_protocol_version=170200\n",
+        )?;
+        let config = |network| zebra_network::Config {
+            network,
+            cache_dir: CacheDir::custom_path(&cache_root),
+            ..zebra_network::Config::default()
+        };
+        let mainnet = config(Network::Mainnet);
+        let testnet = config(Network::new_default_testnet());
+        let before = crate::seeder::crawler_floor(&mainnet).await;
+        assert!(!before.tip.is_activation_confirmed());
+        assert_eq!(before.min_protocol_version, Version(170_190));
+
+        attest_confirmation(
+            &mainnet.cache_dir,
+            &mainnet.network,
+            3_685_000,
+            3_686_000,
+            170_210,
+        )
+        .await?;
+        for (config, floor) in [(&mainnet, Version(170_210)), (&testnet, Version(170_200))] {
+            let after = crate::seeder::crawler_floor(config).await;
+            assert!(after.tip.is_activation_confirmed());
+            assert_eq!(after.min_protocol_version, floor);
+        }
+        std::fs::remove_dir_all(cache_root)?;
+        Ok(())
     }
 
     #[tokio::test]

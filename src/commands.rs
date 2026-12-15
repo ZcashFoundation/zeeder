@@ -233,31 +233,40 @@ mod tests {
 
     #[test]
     fn parses_attest_activation_subcommand() -> TestResult {
-        let app = SeederApp::try_parse_from([
-            "zeeder",
-            "attest-activation",
-            "--network",
-            "testnet",
-            "--cache-dir",
-            "/cache/zebra",
-            "--activation-height",
-            "4726000",
-            "--confirmation-height",
-            "4727000",
-            "--minimum-protocol-version",
-            "170200",
-        ])?;
+        for (expected, activation, confirmation, version) in [
+            (ZcashNetwork::Mainnet, 3_685_000, 3_686_000, 170_210),
+            (ZcashNetwork::Testnet, 4_726_000, 4_727_000, 170_200),
+        ] {
+            let app = SeederApp::try_parse_from([
+                "zeeder",
+                "attest-activation",
+                "--network",
+                expected.label(),
+                "--cache-dir",
+                "/cache/zebra",
+                "--activation-height",
+                &activation.to_string(),
+                "--confirmation-height",
+                &confirmation.to_string(),
+                "--minimum-protocol-version",
+                &version.to_string(),
+            ])?;
 
-        assert!(matches!(
-            app.command,
-            Commands::AttestActivation {
-                network: ZcashNetwork::Testnet,
-                cache_dir,
-                activation_height: 4_726_000,
-                confirmation_height: 4_727_000,
-                minimum_protocol_version: 170_200,
-            } if cache_dir == std::path::Path::new("/cache/zebra")
-        ));
+            assert!(matches!(
+                app.command,
+                Commands::AttestActivation {
+                    network,
+                    cache_dir,
+                    activation_height,
+                    confirmation_height,
+                    minimum_protocol_version,
+                } if network == expected
+                    && cache_dir == std::path::Path::new("/cache/zebra")
+                    && activation_height == activation
+                    && confirmation_height == confirmation
+                    && minimum_protocol_version == version
+            ));
+        }
         Ok(())
     }
 
