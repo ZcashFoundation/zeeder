@@ -4466,9 +4466,9 @@ dependencies = [
 
 [[package]]
 name = "zebra-network"
-version = "21.0.0"
+version = "21.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b5c00af20dc6c7e90a578c06dd2a0dff72f3bcbc8955b4a98e92c3f548953a7"
+checksum = "049d95cf1155f874d03295843e4f0b7ec1743a6b8c36b6d098ed58b947151edc"
 dependencies = [
  "bitflags",
  "byteorder",
@@ -4501,7 +4501,7 @@ dependencies = [
 
 [[package]]
 name = "zeeder"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "async-trait",
  "chrono",
