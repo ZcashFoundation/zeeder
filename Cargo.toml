@@ -54,7 +54,7 @@ hickory-server = { version = "0.26.4", default-features = false }
 hickory-proto = { version = "0.26.4", default-features = false, features = [
     "std",
 ] }
-metrics = { version = "0.24.6", default-features = false }
+metrics = { version = "0.25.1", default-features = false }
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false, features = [
     "http-listener",
 ] }
